@@ -22,7 +22,7 @@ HIP_Y = 100.0        # half the distance between the two legs' centre planes
 L_THIGH = 200.0      # hip pitch axis -> knee axis
 L_SHANK = 200.0      # knee axis -> ankle pitch axis
 FOOT_L, FOOT_W, FOOT_T = 220.0, 110.0, 12.0
-FOOT_X = 30.0        # foot centre ahead of the ankle axis
+FOOT_X = -25.0       # foot centre relative to the ankle axis: under the centre of mass (x = -30 mm standing)
 GAP = 1.0            # running clearance between a yoke and the actuator it straddles
 PLATE = 8.0          # yoke / bracket plate thickness
 BEAM_X = 50.0        # thigh / shank beam depth (fore-aft)
@@ -44,7 +44,7 @@ ACTUATOR = {
 
 # Joint limits (deg) for the LEFT leg; the right leg mirrors roll and yaw.
 LIMITS = {
-    "hip_yaw": (-40, 40),
+    "hip_yaw": (-30, 30),
     "hip_roll": (-25, 45),
     "hip_pitch": (-110, 30),
     "knee": (0, 135),
@@ -70,9 +70,16 @@ Z_ANKLE_ROLL = FOOT_T + 3.0 + _r("ankle_roll")
 Z_ANKLE = Z_ANKLE_ROLL + _r("ankle_roll") + PLATE + 2.0 + _r("ankle_pitch")
 Z_KNEE = Z_ANKLE + L_SHANK
 Z_HIP = Z_KNEE + L_THIGH
-Z_HIP_ROLL = Z_HIP + _r("hip_pitch") + PLATE + 7.0 + _r("hip_roll")
-CRADLE_H = 60.0                                   # hip yaw bracket: cradle over the roll actuator
-Z_HIP_YAW = Z_HIP_ROLL + CRADLE_H + PLATE + _len("hip_yaw") / 2
+# Hip (Wave 2): a spherical hip. The roll actuator sits behind the pitch actuator at the pitch axis's height, so the
+# roll axis (along X) crosses the pitch axis; the yaw axis drops through the same point. The yaw bracket's arm reaches
+# back over the roll actuator.
+Z_HIP_ROLL = Z_HIP
+THIGH_DISC = _r("hip_pitch") + 4                  # thigh yoke disc radius round the pitch axis
+X_HIP_ROLL = -(THIGH_DISC + 2 + PLATE + GAP + _len("hip_roll") / 2)   # roll actuator centre, behind the pitch actuator
+ROLL_SWEEP = ((_len("hip_pitch") / 2) ** 2 + (_r("hip_pitch") + PLATE) ** 2) ** 0.5   # saddle corner radius as it rolls
+Z_YAW_ARM = Z_HIP + ROLL_SWEEP + 3                # underside of the yaw bracket's arm
+Z_HIP_YAW = Z_YAW_ARM + PLATE + _len("hip_yaw") / 2
+X_HIP_YAW = X_HIP_ROLL / 2                       # yaw axis over the middle of the hip, so the hip swings less when it yaws
 PELVIS_TOP = Z_HIP_YAW + _len("hip_yaw") / 2 + 20.0
 SQUAT = {"hip_pitch": -95, "knee": 130, "ankle_pitch": -35}
 
@@ -148,8 +155,8 @@ def leg(side):
 
     # Actuators (cases fixed to the parent link of their joint).
     at = {
-        "hip_yaw": ((0, y0, Z_HIP_YAW), "z"),
-        "hip_roll": ((0, y0, Z_HIP_ROLL), "x"),
+        "hip_yaw": ((X_HIP_YAW, y0, Z_HIP_YAW), "z"),
+        "hip_roll": ((X_HIP_ROLL, y0, Z_HIP_ROLL), "x"),
         "hip_pitch": ((0, y0, Z_HIP), "y"),
         "knee": ((0, y0, Z_KNEE), "y"),
         "ankle_pitch": ((0, y0, Z_ANKLE), "y"),
@@ -159,18 +166,23 @@ def leg(side):
     cut = {j: _cyl(_r(j) + 0.0, _len(j) + 0.0, *at[j]) for j in at}          # exact fit: bolted case
     clear = {j: _cyl(_r(j) + GAP, _len(j) + 2 * GAP, *at[j]) for j in at}   # running clearance
 
-    # Hip yaw bracket: disc on the yaw output, cradle hugging the top of the hip roll actuator.
-    hr_half = _len("hip_roll") / 2
-    yb = _cyl(_r("hip_yaw"), PLATE, (0, y0, Z_HIP_YAW - _len("hip_yaw") / 2 - PLATE / 2), "z")
-    cradle = _round_z(_box(-(hr_half - 1), hr_half - 1, y0 - 40, y0 + 40, Z_HIP_ROLL, Z_HIP_ROLL + CRADLE_H), 6)
+    # Hip yaw bracket: disc on the yaw output, an arm back to a cradle hugging the top of the hip roll actuator.
+    hr_r, hr_half = _r("hip_roll"), _len("hip_roll") / 2
+    xr = X_HIP_ROLL
+    yb = _cyl(_r("hip_yaw"), PLATE, (X_HIP_YAW, y0, Z_YAW_ARM + PLATE / 2), "z")
+    yb += _round_z(_box(xr - (hr_half - 1), X_HIP_YAW, y0 - 30, y0 + 30, Z_YAW_ARM, Z_YAW_ARM + PLATE), 6)
+    cradle = _round_z(_box(xr - (hr_half - 1), xr + hr_half - 1, y0 - 40, y0 + 40, Z_HIP_ROLL, Z_YAW_ARM + PLATE), 6)
     yb = yb + cradle - cut["hip_roll"]
     p["hip_yaw_bracket"] = _tag(yb, f"hip_yaw_bracket_{side}", C_STRUCT)
 
-    # Hip roll bracket: yoke plates fore and aft of the roll actuator, saddle over the hip pitch actuator.
+    # Hip roll bracket: yoke plates fore and aft of the roll actuator joined by a bridge under it, and a saddle
+    # from the front plate over the hip pitch actuator.
     hp_r, hp_half = _r("hip_pitch"), _len("hip_pitch") / 2
-    rb = _yoke_plates("x", (0, y0, Z_HIP_ROLL), hr_half + GAP, _r("hip_roll") + 4, 2 * hp_half,
-                      Z_HIP_ROLL - Z_HIP)
-    saddle = _box(-(hr_half + GAP + PLATE), hr_half + GAP + PLATE, y0 - hp_half, y0 + hp_half, Z_HIP, Z_HIP + hp_r + PLATE)
+    x_out = hr_half + GAP + PLATE
+    bridge_top = Z_HIP_ROLL - hr_r - GAP
+    rb = _yoke_plates("x", (xr, y0, Z_HIP_ROLL), hr_half + GAP, hr_r + 4, 70, Z_HIP_ROLL - (bridge_top - PLATE))
+    rb += _box(xr - x_out, xr + x_out, y0 - 35, y0 + 35, bridge_top - PLATE, bridge_top)
+    saddle = _box(xr + hr_half + GAP, hp_r - 12, y0 - hp_half, y0 + hp_half, Z_HIP, Z_HIP + hp_r + PLATE)
     rb = (rb + saddle) - cut["hip_pitch"]
     p["hip_roll_bracket"] = _tag(rb, f"hip_roll_bracket_{side}", C_STRUCT)
 
@@ -210,8 +222,8 @@ def leg(side):
     p["foot"] = _tag(sole + fy, f"foot_{side}", C_LINK)
 
     axes = {
-        "hip_yaw": bd.Axis((0, y0, Z_HIP_YAW), (0, 0, 1)),
-        "hip_roll": bd.Axis((0, y0, Z_HIP_ROLL), (1, 0, 0)),
+        "hip_yaw": bd.Axis((X_HIP_YAW, y0, Z_HIP_YAW), (0, 0, 1)),
+        "hip_roll": bd.Axis((X_HIP_ROLL, y0, Z_HIP_ROLL), (1, 0, 0)),
         "hip_pitch": bd.Axis((0, y0, Z_HIP), (0, 1, 0)),
         "knee": bd.Axis((0, y0, Z_KNEE), (0, 1, 0)),
         "ankle_pitch": bd.Axis((0, y0, Z_ANKLE), (0, 1, 0)),
@@ -231,6 +243,34 @@ CHAIN = [
 ]
 
 
+# Exploded view (spec `explode_dir` / `explode_mm`): each part's own move, relative to its parent in the joint chain
+# (the portal adds the parent's move). Directions are for the left leg; the right leg mirrors Y. Keys as in leg().
+EXPLODE = {
+    "pelvis": ((0, 0, 1), 60),
+    "actuator_hip_yaw": ((0, 0, -1), 30),       # slides down out of the pelvis
+    "hip_yaw_bracket": ((0, 0, -1), 60),
+    "actuator_hip_roll": ((-1, 0, 0), 70),      # slides back out of its cradle
+    "hip_roll_bracket": ((0, 0.3, -1), 60),
+    "actuator_hip_pitch": ((0, 1, 0), 80),      # slides outboard along its axis
+    "thigh": ((0, 0.2, -1), 70),
+    "actuator_knee": ((0, 1, 0), 80),
+    "shank": ((0, 0.2, -1), 70),
+    "actuator_ankle_pitch": ((0, 1, 0), 70),
+    "ankle_bracket": ((0, 0, -1), 60),
+    "actuator_ankle_roll": ((1, 0, 0), 70),     # slides forward out of its cradle
+    "foot": ((0, 0, -1), 60),
+}
+
+
+def explode(key, side="left"):
+    """(unit direction, mm) of a part's exploded-view move; key as in EXPLODE (no side suffix)."""
+    (x, y, z), mm = EXPLODE[key]
+    if side == "right":
+        y = -y
+    n = (x * x + y * y + z * z) ** 0.5
+    return (round(x / n, 3), round(y / n, 3), round(z / n, 3)), mm
+
+
 def limits(joint, side):
     lo, hi = LIMITS[joint]
     if side == "right" and joint in ("hip_roll", "hip_yaw", "ankle_roll"):
@@ -241,8 +281,9 @@ def limits(joint, side):
 def pelvis_part(cuts):
     w = HIP_Y + _r("hip_yaw") + 12
     z0 = Z_HIP_YAW - _len("hip_yaw") / 2 + 2
-    body = _round_z(_box(-80, 80, -w, w, z0, PELVIS_TOP), 24)
-    body -= _round_z(_box(-55, 55, -38, 38, z0, PELVIS_TOP - 10), 10)     # centre pocket (battery / electronics bay)
+    x0 = X_HIP_YAW
+    body = _round_z(_box(x0 - 80, x0 + 80, -w, w, z0, PELVIS_TOP), 24)
+    body -= _round_z(_box(x0 - 55, x0 + 55, -38, 38, z0, PELVIS_TOP - 10), 10)     # centre pocket (battery / electronics bay)
     for c in cuts:
         body -= c
     return _tag(body, "pelvis", C_STRUCT)
