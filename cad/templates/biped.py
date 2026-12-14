@@ -19,9 +19,8 @@ from cad.build123d import configuration_sequence, free, mechanism_state
 
 # ---- Proportions (mm) -------------------------------------------------------------------------
 HIP_Y = 100.0        # half the distance between the two legs' centre planes
-L_THIGH = 210.0      # hip pitch axis -> knee axis
-L_SHANK = 210.0      # knee axis -> ankle pitch axis
-Z_ANKLE_ROLL = 42.5  # ankle roll axis above the sole
+L_THIGH = 200.0      # hip pitch axis -> knee axis
+L_SHANK = 200.0      # knee axis -> ankle pitch axis
 FOOT_L, FOOT_W, FOOT_T = 220.0, 110.0, 12.0
 FOOT_X = 30.0        # foot centre ahead of the ankle axis
 GAP = 1.0            # running clearance between a yoke and the actuator it straddles
@@ -30,17 +29,17 @@ BEAM_X = 50.0        # thigh / shank beam depth (fore-aft)
 
 # ---- Actuators: catalog id -> (diameter, length) from actuators/catalog.json ------------------
 CATALOG = {
-    "myactuator-x4-36-l": (55.0, 61.0),
+    "myactuator-x6-60": (80.0, 67.5),
     "myactuator-x8-120": (96.0, 76.0),
-    "myactuator-x12-320": (124.0, 85.0),
+    "myactuator-x10-200": (124.0, 63.5),
 }
 ACTUATOR = {
     "hip_yaw": "myactuator-x8-120",
     "hip_roll": "myactuator-x8-120",
-    "hip_pitch": "myactuator-x12-320",
-    "knee": "myactuator-x12-320",
+    "hip_pitch": "myactuator-x10-200",
+    "knee": "myactuator-x10-200",
     "ankle_pitch": "myactuator-x8-120",
-    "ankle_roll": "myactuator-x4-36-l",
+    "ankle_roll": "myactuator-x6-60",
 }
 
 # Joint limits (deg) for the LEFT leg; the right leg mirrors roll and yaw.
@@ -67,6 +66,7 @@ def _len(joint):
 
 
 # Derived heights of each axis (sole at z = 0). Each stack leaves GAP+ between moving parts.
+Z_ANKLE_ROLL = FOOT_T + 3.0 + _r("ankle_roll")
 Z_ANKLE = Z_ANKLE_ROLL + _r("ankle_roll") + PLATE + 2.0 + _r("ankle_pitch")
 Z_KNEE = Z_ANKLE + L_SHANK
 Z_HIP = Z_KNEE + L_THIGH
@@ -168,7 +168,7 @@ def leg(side):
 
     # Hip roll bracket: yoke plates fore and aft of the roll actuator, saddle over the hip pitch actuator.
     hp_r, hp_half = _r("hip_pitch"), _len("hip_pitch") / 2
-    rb = _yoke_plates("x", (0, y0, Z_HIP_ROLL), hr_half + GAP, _r("hip_roll") + 4, 84,
+    rb = _yoke_plates("x", (0, y0, Z_HIP_ROLL), hr_half + GAP, _r("hip_roll") + 4, 2 * hp_half,
                       Z_HIP_ROLL - Z_HIP)
     saddle = _box(-(hr_half + GAP + PLATE), hr_half + GAP + PLATE, y0 - hp_half, y0 + hp_half, Z_HIP, Z_HIP + hp_r + PLATE)
     rb = (rb + saddle) - cut["hip_pitch"]
@@ -200,7 +200,7 @@ def leg(side):
     ab_bot = Z_ANKLE_ROLL + ar_r
     ab = _yoke_plates("y", (0, y0, Z_ANKLE), ab_half, ap_r + 4, 2 * (ar_half - 0.5), Z_ANKLE - ab_bot)
     ab += _box(-(ar_half - 0.5), ar_half - 0.5, y0 - ab_half - PLATE, y0 + ab_half + PLATE, ab_bot, ab_bot + PLATE)
-    ab += _box(-(ar_half - 0.5), ar_half - 0.5, y0 - 32, y0 + 32, Z_ANKLE_ROLL, ab_bot)
+    ab += _box(-(ar_half - 0.5), ar_half - 0.5, y0 - ab_half - PLATE, y0 + ab_half + PLATE, Z_ANKLE_ROLL, ab_bot)
     ab = ab - cut["ankle_roll"]
     p["ankle_bracket"] = _tag(ab, f"ankle_bracket_{side}", C_STRUCT)
 
