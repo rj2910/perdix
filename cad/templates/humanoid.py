@@ -1,0 +1,687 @@
+"""Daedalus humanoid: the biped legs (imported from cad/templates/biped.py) plus a waist yaw, a torso with an
+electronics bay, two 5-joint MyActuator arms with 1-DoF grippers, and a head with a camera on a neck yaw/pitch.
+
+The legs are not copied: `biped.biped_parts()` builds the pelvis and both legs (with their joints), so any change to
+biped.py (e.g. the Wave 2 leg revision) flows into the humanoid. Everything above the pelvis is placed from the
+pelvis as built (its top and half-width are measured from the part), so the torso and arms follow the legs.
+
+Joint layout (27 DoF): legs 2 x 6 (biped.py), waist yaw, per arm shoulder pitch -> shoulder roll -> shoulder yaw ->
+elbow -> wrist roll -> gripper (one servo, two fingers), neck yaw -> neck pitch.
+
+Frame and signs: +X forward, +Y left, +Z up, soles on z = 0, built standing with arms hanging straight down (every
+joint at 0). Right-hand rule about each axis: pitch joints about +Y (shoulder pitch - raises the arm forward,
+elbow - flexes the forearm forward, neck pitch + looks down; the legs: knee + flexes); roll about +X (+ moves the
+hand / foot to +Y, so left + is abduction); yaw about +Z. The right side mirrors roll and yaw limits.
+
+Actuators are proxy cylinders of the catalog's diameter and length (`cad_fidelity: "proxy"`); each case is bolted
+to the parent link of its joint, and the child link straddles the actuator's faces (U-yoke) or sits on its output
+face, with 1 mm running clearance. Units: millimetres, degrees.
+
+    cad run cad/templates/humanoid.py
+    cad model export <id> portal/public/models/humanoid.glb
+    cad run cad/templates/humanoid.py --spec      # writes spec/examples/humanoid.robot.json
+    cad run cad/templates/humanoid.py --mass      # mass table, centre of mass and support polygon
+"""
+import json
+import math
+import sys
+from pathlib import Path
+
+import build123d as bd
+from cad import model
+from cad.build123d import configuration_sequence, free, mechanism_state
+
+_HERE = Path(__file__).resolve().parent
+if str(_HERE) not in sys.path:
+    sys.path.insert(0, str(_HERE))
+import biped as legs  # noqa: E402  (the legs builder; never edited here)
+
+REPO = _HERE.parent.parent
+
+# ---- Proportions (mm) -------------------------------------------------------------------------
+TORSO_H = 260.0       # torso shell height (waist flange to shoulder top)
+TORSO_D = 160.0       # torso depth (fore-aft)
+WALL = 4.0            # torso shell wall
+ARM_CLEAR = 6.0       # hanging arm's inner face to the pelvis side
+BOSS = 12.0           # shoulder boss: torso side -> shoulder pitch actuator case
+SHOULDER_DROP = 45.0  # torso top -> shoulder pitch axis
+L_UPPER = 260.0       # shoulder pitch axis -> elbow axis
+L_FOREARM = 180.0     # elbow axis -> top of the wrist roll actuator
+FOREARM_START = 54.0  # forearm beam starts this far below the elbow axis (clears the elbow cradle when flexed)
+PALM = (70.0, 40.0, 16.0)       # x, y, z
+FINGER = (10.0, 30.0, 60.0)     # x, y, z
+FINGER_GAP = 12.0     # closed gap between the fingers
+HEAD = (-55.0, 65.0, 120.0, 130.0)  # back x, front x, width, height
+HEAD_WALL = 3.0
+CAMERA = (25.0, 90.0, 25.0)     # depth camera block (x, y, z), RealSense-D435-class size
+GAP = 1.0             # running clearance
+PLATE = 8.0           # bracket / yoke plate thickness
+
+# ---- Actuators (catalog ids; sizes and masses are read from actuators/catalog.json) --------------
+ACT = {
+    "waist_yaw": "myactuator-x6-60",
+    "shoulder_pitch": "myactuator-x6-60",
+    "shoulder_roll": "myactuator-x6-60",
+    "shoulder_yaw": "myactuator-x4-36-l",
+    "elbow": "myactuator-x4-36-l",
+    "wrist_roll": "feetech-sts3250",
+    "gripper": "servo-30kgcm",
+    "neck_yaw": "feetech-sts3250",
+    "neck_pitch": "feetech-sts3250",
+}
+
+# Joint limits (deg; gripper in mm per finger) for the LEFT side; the right mirrors roll and yaw.
+LIMITS = {
+    "waist_yaw": (-90, 90),
+    "shoulder_pitch": (-180, 60),
+    "shoulder_roll": (0, 90),
+    "shoulder_yaw": (-90, 90),
+    "elbow": (-120, 0),
+    "wrist_roll": (-150, 150),
+    "gripper": (0, 20),
+    "neck_yaw": (-80, 80),
+    "neck_pitch": (-30, 30),
+}
+MIRRORED = ("shoulder_roll", "shoulder_yaw", "wrist_roll")
+
+# Electronics bay (x, y, z size in mm; mass kg). Assumed parts, not catalog items.
+ELECTRONICS = {
+    "battery": ((90.0, 150.0, 60.0), 1.40, "electronics", "Battery, 48 V 5 Ah Li-ion pack (assumed)"),
+    "driver_board": ((80.0, 120.0, 25.0), 0.25, "electronics", "Power distribution and CAN bus board"),
+    "compute": ((90.0, 110.0, 35.0), 0.35, "electronics", "Onboard computer (Jetson-class module + carrier)"),
+    "imu": ((30.0, 30.0, 10.0), 0.02, "sensors", "IMU"),
+}
+CAMERA_KG = 0.075
+
+C_STRUCT = "#1C2429"
+C_LINK = "#DCE6EA"
+C_MOTOR = "#2BA9BF"
+C_GRIP = "#A8EDE4"
+C_ELEC = "#6E7F73"     # muted sage
+C_SENSOR = "#B89A6A"   # muted brass
+
+PRINT_G_PER_CM3 = 0.575  # PA12-CF at ~50 % effective fill (as the biped estimate)
+PRINT_G_PER_H = 18.0
+MISC_FRACTION = 0.10     # fasteners, bearings, wiring
+
+
+def _catalog():
+    data = json.loads((REPO / "actuators" / "catalog.json").read_text())
+    return {a["id"]: a for a in data["actuators"]}
+
+
+CATALOG = _catalog()
+
+
+def _d(joint):
+    return CATALOG[ACT[joint]]["size_mm"]["diameter"]
+
+
+def _r(joint):
+    return _d(joint) / 2
+
+
+def _len(joint):
+    return CATALOG[ACT[joint]]["size_mm"]["length"]
+
+
+# ---- Geometry helpers -------------------------------------------------------------------------
+def _tag(shape, label, color):
+    shape.label = label
+    shape.color = color
+    return shape
+
+
+def _box(x0, x1, y0, y1, z0, z1):
+    x0, x1 = min(x0, x1), max(x0, x1)
+    y0, y1 = min(y0, y1), max(y0, y1)
+    z0, z1 = min(z0, z1), max(z0, z1)
+    return bd.Pos((x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2) * bd.Box(x1 - x0, y1 - y0, z1 - z0)
+
+
+def _cyl(r, length, at, axis):
+    rot = {"x": bd.Rot(0, 90, 0), "y": bd.Rot(90, 0, 0), "z": bd.Rot(0, 0, 0)}[axis]
+    return bd.Pos(*at) * rot * bd.Cylinder(r, length)
+
+
+def _round_z(shape, r):
+    try:
+        return bd.fillet(shape.edges().filter_by(bd.Axis.Z), r)
+    except Exception:
+        return shape
+
+
+AXIS_VEC = {"x": (1, 0, 0), "y": (0, 1, 0), "z": (0, 0, 1)}
+
+
+class Rig:
+    """Collects parts and the joints between them (build123d joints plus a record for the spec)."""
+
+    def __init__(self):
+        self.parts = []
+        self.joints = []     # spec records, in tree order
+
+    def add(self, part):
+        self.parts.append(part)
+        return part
+
+    def fasten(self, name, parent, child, origin=None, axis=(0, 0, 1)):
+        bd.RigidJoint(name, parent, bd.Location())
+        bd.RigidJoint(name, child, bd.Location())
+        parent.joints[name].connect_to(child.joints[name])
+        c = child.center()
+        self.joints.append(dict(name=name, type="fixed", parent=parent.label, child=child.label, axis=list(axis),
+                                origin_mm=list(origin) if origin else [c.X, c.Y, c.Z]))
+
+    def revolute(self, name, parent, child, at, axis, rng, actuator=None):
+        ax = bd.Axis(at, AXIS_VEC[axis])
+        j = bd.RevoluteJoint(name, parent, axis=ax, angular_range=rng)
+        bd.RigidJoint(name, child, j.location)
+        j.connect_to(child.joints[name], angle=0)
+        rec = dict(name=name, type="revolute", parent=parent.label, child=child.label, axis=list(AXIS_VEC[axis]),
+                   origin_mm=list(at), limits_deg=list(rng))
+        if actuator:
+            rec["actuator"] = actuator
+        self.joints.append(rec)
+
+    def slide(self, name, parent, child, at, direction, rng, actuator=None):
+        ax = bd.Axis(at, direction)
+        j = bd.LinearJoint(name, parent, axis=ax, linear_range=rng)
+        bd.RigidJoint(name, child, bd.Location(at))
+        j.connect_to(child.joints[name], position=0)
+        rec = dict(name=name, type="prismatic", parent=parent.label, child=child.label, axis=list(direction),
+                   origin_mm=list(at), limits_mm=list(rng))
+        if actuator:
+            rec["actuator"] = actuator
+        self.joints.append(rec)
+
+    def actuator(self, joint, label_joint, at, axis, parent):
+        """Proxy actuator body for `joint` (label actuator_<label_joint>), case fastened to `parent`."""
+        a = self.add(_tag(_cyl(_r(joint), _len(joint), at, axis), f"actuator_{label_joint}", C_MOTOR))
+        self.fasten(f"{label_joint}_mount", parent, a, origin=at, axis=AXIS_VEC[axis])
+        return a
+
+
+def limits(joint, side):
+    lo, hi = LIMITS[joint]
+    if side == "right" and joint in MIRRORED:
+        lo, hi = -hi, -lo
+    return (lo, hi)
+
+
+# ---- Layout derived from the legs ---------------------------------------------------------------
+def layout(pelvis):
+    bb = pelvis.bounding_box()
+    L = {}
+    L["pelvis_top"] = bb.max.Z
+    L["pelvis_half_w"] = max(bb.max.Y, -bb.min.Y)
+    L["z_torso0"] = L["pelvis_top"] + _len("waist_yaw") + GAP
+    L["z_torso1"] = L["z_torso0"] + TORSO_H
+    # Arm line: the hanging arm's widest part (shoulder roll yoke disc, r_roll + 4) clears the pelvis side.
+    L["y_arm"] = L["pelvis_half_w"] + ARM_CLEAR + _r("shoulder_roll") + 4
+    L["torso_half_w"] = L["y_arm"] - BOSS - _len("shoulder_pitch") / 2
+    L["z_sp"] = L["z_torso1"] - SHOULDER_DROP
+    L["z_sr"] = L["z_sp"] - _r("shoulder_pitch") - GAP - PLATE - _r("shoulder_roll")
+    L["z_el"] = L["z_sp"] - L_UPPER
+    L["z_wt"] = L["z_el"] - L_FOREARM
+    L["z_np"] = L["z_torso1"] + GAP + 2 * PLATE + _r("neck_pitch")
+    L["z_head0"] = L["z_np"] + _r("neck_pitch") + 4
+    return L
+
+
+# ---- Upper body ----------------------------------------------------------------------------------
+def torso_part(L):
+    hw, z0, z1 = L["torso_half_w"], L["z_torso0"], L["z_torso1"]
+    x = TORSO_D / 2
+    shell = _round_z(_box(-x, x, -hw, hw, z0, z1), 20)
+    shell -= _round_z(_box(-x + WALL, x - WALL, -hw + WALL, hw - WALL, z0 + WALL, z1 - WALL), 16)
+    shell -= _cyl(12, 3 * WALL, (0, 0, z1 - WALL / 2), "z")               # neck shaft hole
+    rb = _r("shoulder_pitch") - 5
+    for s in (1, -1):
+        shell += _cyl(rb, BOSS + WALL, (0, s * (hw - WALL + (BOSS + WALL) / 2), L["z_sp"]), "y")
+    return _tag(shell, "torso", C_STRUCT)
+
+
+def electronics_parts(L):
+    zb = L["z_torso0"] + WALL
+    out = {}
+    stack = [("battery", 1.0), ("driver_board", 10.0), ("compute", 10.0), ("imu", 10.0)]
+    z = zb
+    for name, gap in stack:
+        (sx, sy, sz), _, layer, _ = ELECTRONICS[name]
+        z += gap
+        out[name] = _tag(_box(-sx / 2, sx / 2, -sy / 2, sy / 2, z, z + sz), name,
+                         C_ELEC if layer == "electronics" else C_SENSOR)
+        z += sz
+    neck_bottom = L["z_torso1"] - WALL - _len("neck_yaw")
+    assert z < neck_bottom - 5, f"electronics stack ({z:.0f}) runs into the neck servo ({neck_bottom:.0f})"
+    return out
+
+
+def arm(rig, torso, side, L):
+    s = 1 if side == "left" else -1
+    y = s * L["y_arm"]
+    z_sp, z_sr, z_el, z_wt = L["z_sp"], L["z_sr"], L["z_el"], L["z_wt"]
+    hw = L["torso_half_w"]
+    r_sp, l_sp = _r("shoulder_pitch"), _len("shoulder_pitch")
+    r_sr, l_sr = _r("shoulder_roll"), _len("shoulder_roll")
+    r_sy, l_sy = _r("shoulder_yaw"), _len("shoulder_yaw")
+    r_el, l_el = _r("elbow"), _len("elbow")
+    r_wr, l_wr = _r("wrist_roll"), _len("wrist_roll")
+
+    def Y(a, b):           # a y-interval given as distances out from the body's mid-plane
+        return s * a, s * b
+
+    # Shoulder pitch: case on the torso boss.
+    sp_at = (0, s * (hw + BOSS + l_sp / 2), z_sp)
+    a_sp = rig.actuator("shoulder_pitch", f"shoulder_pitch_{side}", sp_at, "y", torso)
+
+    # Shoulder bracket (turns with shoulder pitch): disc on the pitch output face, outer strip, cradle over the roll actuator.
+    sr_at = (0, y, z_sr)
+    cut_sr = _cyl(r_sr, l_sr, sr_at, "x")
+    yo = hw + BOSS + l_sp + GAP
+    xw = l_sr / 2 - 1
+    br = _cyl(r_sp + 4, PLATE, (0, s * (yo + PLATE / 2), z_sp), "y")
+    br += _box(-xw, xw, *Y(yo, yo + PLATE), z_sr, z_sp)
+    br += _box(-xw, xw, *Y(L["y_arm"] - 30, yo + PLATE), z_sr, z_sp - r_sp - GAP)
+    br -= cut_sr
+    bracket = rig.add(_tag(br, f"shoulder_bracket_{side}", C_STRUCT))
+    rig.revolute(f"shoulder_pitch_{side}", torso, bracket, sp_at, "y", limits("shoulder_pitch", side),
+                 ACT["shoulder_pitch"])
+    a_sr = rig.actuator("shoulder_roll", f"shoulder_roll_{side}", sr_at, "x", bracket)
+
+    # Upper arm (turns with shoulder roll): yoke fore and aft of the roll actuator, beam down to the shoulder yaw actuator.
+    z_elb_top = z_el + r_el + 2 * PLATE                       # elbow bracket top
+    z_sy_bot = z_elb_top + GAP
+    z_sy_top = z_sy_bot + l_sy
+    beam_top = z_sr - r_sr - 4
+    assert beam_top - z_sy_top >= 10, f"upper arm too short for its actuators ({beam_top - z_sy_top:.1f} mm beam)"
+    xo = l_sr / 2 + GAP
+    ua = None
+    for sx in (1, -1):
+        disc = _cyl(r_sr + 4, PLATE, (sx * (xo + PLATE / 2), y, z_sr), "x")
+        strip = _box(sx * xo, sx * (xo + PLATE), y - 30, y + 30, beam_top, z_sr)
+        ua = disc + strip if ua is None else ua + disc + strip
+    ua += _round_z(_box(-(xo + PLATE), xo + PLATE, y - 30, y + 30, z_sy_top, beam_top), 6)
+    upper = rig.add(_tag(ua, f"link_upper_{side}", C_LINK))
+    rig.revolute(f"shoulder_roll_{side}", bracket, upper, sr_at, "x", limits("shoulder_roll", side),
+                 ACT["shoulder_roll"])
+    sy_at = (0, y, (z_sy_bot + z_sy_top) / 2)
+    rig.actuator("shoulder_yaw", f"shoulder_yaw_{side}", sy_at, "z", upper)
+
+    # Elbow bracket (turns with shoulder yaw): disc under the yaw output, cradle over the elbow actuator.
+    el_at = (0, y, z_el)
+    cut_el = _cyl(r_el, l_el, el_at, "y")
+    eb = _cyl(r_sy, PLATE, (0, y, z_el + r_el + 1.5 * PLATE), "z")
+    eb += _box(-(r_el + 3), r_el + 3, y - (l_el / 2 - 1), y + (l_el / 2 - 1), z_el, z_el + r_el + PLATE)
+    eb -= cut_el
+    elbow_br = rig.add(_tag(eb, f"elbow_bracket_{side}", C_STRUCT))
+    rig.revolute(f"shoulder_yaw_{side}", upper, elbow_br, (0, y, z_sy_bot), "z", limits("shoulder_yaw", side),
+                 ACT["shoulder_yaw"])
+    rig.actuator("elbow", f"elbow_{side}", el_at, "y", elbow_br)
+
+    # Forearm (turns with the elbow): yoke either side of the elbow actuator, beam down to the wrist roll actuator.
+    yh = l_el / 2 + GAP
+    fa = None
+    fbeam_top = z_el - FOREARM_START
+    for sy_ in (1, -1):
+        disc = _cyl(r_el + 4, PLATE, (0, y + sy_ * (yh + PLATE / 2), z_el), "y")
+        strip = _box(-20, 20, y + sy_ * yh, y + sy_ * (yh + PLATE), fbeam_top, z_el)
+        fa = disc + strip if fa is None else fa + disc + strip
+    fa += _round_z(_box(-20, 20, y - yh - PLATE, y + yh + PLATE, z_wt, fbeam_top), 6)
+    forearm = rig.add(_tag(fa, f"link_forearm_{side}", C_LINK))
+    rig.revolute(f"elbow_{side}", elbow_br, forearm, el_at, "y", limits("elbow", side), ACT["elbow"])
+    wr_at = (0, y, z_wt - l_wr / 2)
+    rig.actuator("wrist_roll", f"wrist_roll_{side}", wr_at, "z", forearm)
+
+    # Hand (turns with the wrist roll): palm, gripper servo on its outer side, two fingers sliding fore and aft.
+    px, py, pz = PALM
+    zp1 = z_wt - l_wr - GAP
+    zp0 = zp1 - pz
+    palm = rig.add(_tag(_round_z(_box(-px / 2, px / 2, y - py / 2, y + py / 2, zp0, zp1), 5),
+                        f"gripper_palm_{side}", C_GRIP))
+    rig.revolute(f"wrist_roll_{side}", forearm, palm, (0, y, z_wt - l_wr), "z", limits("wrist_roll", side),
+                 ACT["wrist_roll"])
+    g_r, g_l = _r("gripper"), _len("gripper")
+    g_at = (0, s * (L["y_arm"] + py / 2 + g_l / 2), zp1 - g_r)
+    rig.actuator("gripper", f"gripper_{side}", g_at, "y", palm)
+    fx, fy, fz = FINGER
+    fingers = {}
+    for name, sx in (("front", 1), ("back", -1)):
+        x0 = sx * FINGER_GAP / 2
+        fingers[name] = rig.add(_tag(_box(x0, x0 + sx * fx, y - fy / 2, y + fy / 2, zp0 - fz, zp0),
+                                     f"finger_{name}_{side}", C_GRIP))
+    rig.slide(f"gripper_{side}", palm, fingers["front"], (FINGER_GAP / 2 + fx / 2, y, zp0), (1, 0, 0),
+              LIMITS["gripper"], ACT["gripper"])
+    rig.slide(f"gripper_mimic_{side}", palm, fingers["back"], (-FINGER_GAP / 2 - fx / 2, y, zp0), (-1, 0, 0),
+              LIMITS["gripper"])
+    return a_sp
+
+
+def neck_and_head(rig, torso, L):
+    z1, z_np = L["z_torso1"], L["z_np"]
+    r_ny, l_ny = _r("neck_yaw"), _len("neck_yaw")
+    r_np, l_np = _r("neck_pitch"), _len("neck_pitch")
+    ny_at = (0, 0, z1 - WALL - l_ny / 2)                     # hangs inside the torso from its top wall
+    rig.actuator("neck_yaw", "neck_yaw", ny_at, "z", torso)
+
+    np_at = (0, 0, z_np)
+    cut_np = _cyl(r_np, l_np, np_at, "y")
+    nb = _cyl(10, WALL, (0, 0, z1 - WALL / 2 + GAP), "z")                      # shaft hub through the top wall
+    nb += _cyl(25, PLATE, (0, 0, z1 + GAP + PLATE / 2), "z")
+    nb += _box(-(r_np + 3), r_np + 3, -(l_np / 2 - 1), l_np / 2 - 1, z1 + GAP + PLATE, z_np)
+    nb -= cut_np
+    neck = rig.add(_tag(nb, "neck_bracket", C_STRUCT))
+    rig.revolute("neck_yaw", torso, neck, (0, 0, z1 - WALL + GAP), "z", LIMITS["neck_yaw"], ACT["neck_yaw"])
+    rig.actuator("neck_pitch", "neck_pitch", np_at, "y", neck)
+
+    hx0, hx1, hw, hh = HEAD
+    zh0 = L["z_head0"]
+    yh = l_np / 2 + GAP
+    hd = None
+    for sy_ in (1, -1):
+        disc = _cyl(r_np + 4, PLATE, (0, sy_ * (yh + PLATE / 2), z_np), "y")
+        strip = _box(-20, 20, sy_ * yh, sy_ * (yh + PLATE), z_np, zh0 + HEAD_WALL)
+        hd = disc + strip if hd is None else hd + disc + strip
+    shell = _round_z(_box(hx0, hx1, -hw / 2, hw / 2, zh0, zh0 + hh), 20)
+    shell -= _round_z(_box(hx0 + HEAD_WALL, hx1 - HEAD_WALL, -hw / 2 + HEAD_WALL, hw / 2 - HEAD_WALL,
+                           zh0 + HEAD_WALL, zh0 + hh - HEAD_WALL), 17)
+    head = rig.add(_tag(hd + shell, "head", C_LINK))
+    rig.revolute("neck_pitch", neck, head, np_at, "y", LIMITS["neck_pitch"], ACT["neck_pitch"])
+
+    cx, cy, cz = CAMERA
+    zc = zh0 + 0.55 * hh
+    cam = rig.add(_tag(_box(hx1, hx1 + cx, -cy / 2, cy / 2, zc - cz / 2, zc + cz / 2), "camera_head", C_SENSOR))
+    rig.fasten("camera_head_mount", head, cam)
+
+
+# ---- Legs: joints recorded from the parts biped.py built -----------------------------------------
+def _leg_joint_records(parts):
+    by_label = {p.label: p for p in parts}
+    recs = []
+    leg_act = getattr(legs, "ACTUATOR", {})
+    for p in parts:
+        for name, j in p.joints.items():
+            if not isinstance(j, bd.RevoluteJoint):
+                continue
+            child = next(q for q in parts if q is not p and name in q.joints)
+            ax = j.relative_axis.located(p.location)
+            base = name.rsplit("_", 1)[0]
+            o, d = ax.position, ax.direction
+            rec = dict(name=name, type="revolute", parent=p.label, child=child.label,
+                       axis=[round(d.X, 4) + 0.0, round(d.Y, 4) + 0.0, round(d.Z, 4) + 0.0],
+                       origin_mm=[o.X, o.Y, o.Z], limits_deg=list(j.angular_range))
+            if base in leg_act:
+                rec["actuator"] = leg_act[base]
+            act = by_label.get(f"actuator_{name}")
+            if act is not None:
+                recs.append(dict(name=f"{name}_mount", type="fixed", parent=p.label, child=act.label,
+                                 axis=rec["axis"], origin_mm=rec["origin_mm"]))
+            recs.append(rec)
+    return recs
+
+
+# ---- Assembly -------------------------------------------------------------------------------------
+def build():
+    """All parts (legs first) and the spec joint records, standing as built."""
+    leg_parts = legs.biped_parts()
+    pelvis = next(p for p in leg_parts if p.label == "pelvis")
+    L = layout(pelvis)
+    rig = Rig()
+    rig.parts = list(leg_parts)
+    rig.joints = _leg_joint_records(leg_parts)
+
+    w_at = (0, 0, L["pelvis_top"] + _len("waist_yaw") / 2)
+    rig.actuator("waist_yaw", "waist_yaw", w_at, "z", pelvis)
+    torso = rig.add(torso_part(L))
+    rig.revolute("waist_yaw", pelvis, torso, (0, 0, L["pelvis_top"] + _len("waist_yaw")), "z",
+                 LIMITS["waist_yaw"], ACT["waist_yaw"])
+    for name, part in electronics_parts(L).items():
+        rig.add(part)
+        rig.fasten(f"{name}_mount", torso, part)
+    for side in ("left", "right"):
+        arm(rig, torso, side, L)
+    neck_and_head(rig, torso, L)
+    return rig, L
+
+
+def _both(**v):
+    return {f"{j}_{side}": a for side in ("left", "right") for j, a in v.items()}
+
+
+SQUAT_LEGS = getattr(legs, "SQUAT", {"hip_pitch": -95, "knee": 130, "ankle_pitch": -35})
+POSES = {
+    "squat": {**_both(**SQUAT_LEGS), **_both(shoulder_pitch=-60, elbow=-40)},
+    "arms_raised": _both(shoulder_pitch=-175),
+    "t_pose": {"shoulder_roll_left": 90, "shoulder_roll_right": -90},
+    "reach": {"shoulder_pitch_left": -90, "elbow_left": -30, "gripper_left": 20, "gripper_mimic_left": 20,
+              "shoulder_pitch_right": -45, "elbow_right": -100, "shoulder_yaw_right": -30,
+              "waist_yaw": 20, "neck_pitch": 25, "neck_yaw": 20},
+}
+
+
+@model
+def humanoid():
+    rig, L = build()
+    labels = [p.label for p in rig.parts]
+    assert len(labels) == len(set(labels)), "part labels must be unique"
+    assembly = bd.Compound(children=rig.parts, label="daedalus_humanoid")
+    bb = assembly.bounding_box()
+    assert abs(bb.min.Z) < 0.05, f"soles must sit on z = 0, got {bb.min.Z}"
+    free(assembly)
+    mechanism_state(assembly, "standing")
+    for name, values in POSES.items():
+        mechanism_state(assembly, name, **values)
+    configuration_sequence(assembly, "squat_cycle", [(0, "standing"), (2, "squat"), (4, "standing")])
+    configuration_sequence(assembly, "reach_cycle", [(0, "standing"), (2, "reach"), (3.5, "arms_raised"),
+                                                     (5.5, "standing")])
+    return assembly
+
+
+# ---- Mass, centre of mass and spec ------------------------------------------------------------------
+def _side(label):
+    for s in ("left", "right"):
+        if label.endswith("_" + s):
+            return s
+    return "center"
+
+
+def _actuator_id(label):
+    joint = label[len("actuator_"):]
+    side = _side(label)
+    base = joint[: -len(side) - 1] if side != "center" else joint
+    return ACT.get(base) or getattr(legs, "ACTUATOR", {}).get(base)
+
+
+def layer_of(label):
+    if label.startswith("actuator_"):
+        return "actuators"
+    if label in ELECTRONICS:
+        return ELECTRONICS[label][2]
+    if label == "camera_head":
+        return "sensors"
+    if label.startswith(("gripper_", "finger_")):
+        return "gripper"
+    if label.startswith(("link_", "foot_")) or label == "head":
+        return "links"
+    return "structure"
+
+
+def mass_table(parts):
+    rows = []
+    for p in parts:
+        lab = p.label
+        c = p.center(bd.CenterOf.MASS)
+        if lab.startswith("actuator_"):
+            aid = _actuator_id(lab)
+            kg, kind = CATALOG[aid]["mass_kg"], "actuator"
+        elif lab in ELECTRONICS:
+            kg, kind = ELECTRONICS[lab][1], ELECTRONICS[lab][2]
+        elif lab == "camera_head":
+            kg, kind = CAMERA_KG, "sensors"
+        else:
+            kg, kind = p.volume / 1000.0 * PRINT_G_PER_CM3 / 1000.0, "printed"
+        rows.append(dict(label=lab, kg=kg, kind=kind, c=(c.X, c.Y, c.Z)))
+    return rows
+
+
+def mass_summary(parts):
+    rows = mass_table(parts)
+    m = sum(r["kg"] for r in rows)
+    com = tuple(sum(r["kg"] * r["c"][i] for r in rows) / m for i in range(3))
+    by = {}
+    for r in rows:
+        by[r["kind"]] = by.get(r["kind"], 0) + r["kg"]
+    feet = [p.bounding_box() for p in parts if p.label.startswith("foot_")]
+    poly = (min(b.min.X for b in feet), max(b.max.X for b in feet), min(b.min.Y for b in feet),
+            max(b.max.Y for b in feet))
+    return dict(total_kg=m * (1 + MISC_FRACTION), parts_kg=m, by_kind=by, com=com, support_box=poly, rows=rows)
+
+
+NAMES = {
+    "pelvis": "Pelvis", "torso": "Torso shell", "neck_bracket": "Neck bracket", "head": "Head",
+    "camera_head": "Head camera (depth)",
+}
+
+
+def _name(label, layer):
+    side = _side(label)
+    base = label if side == "center" else label[: -len(side) - 1]
+    if label in ELECTRONICS:
+        return ELECTRONICS[label][3]
+    if base in NAMES:
+        text = NAMES[base]
+    elif base.startswith("actuator_"):
+        text = base[len("actuator_"):].replace("_", " ").capitalize() + " actuator"
+    else:
+        text = base.replace("_", " ").capitalize()
+    return text + ("" if side == "center" else f" ({side})")
+
+
+def _unit(v):
+    n = math.sqrt(sum(x * x for x in v)) or 1.0
+    return [round(x / n, 4) + 0.0 for x in v]
+
+
+def explode(part, L):
+    lab = part.label
+    side = _side(lab)
+    s = {"left": 1, "right": -1}.get(side, 0)
+    c = part.center()
+    if lab in ELECTRONICS:
+        return [1.0, 0.0, 0.0], 250
+    if lab in ("torso", "actuator_waist_yaw"):
+        return [0.0, 0.0, 1.0], (160 if lab == "torso" else 60)
+    if lab in ("neck_bracket", "actuator_neck_yaw", "actuator_neck_pitch", "head", "camera_head"):
+        if lab == "camera_head":
+            return [1.0, 0.0, 0.0], 120
+        return [0.0, 0.0, 1.0], 300
+    if lab == "pelvis":
+        return [0.0, 0.0, -1.0], None
+    arm_roles = ("shoulder", "link_upper", "elbow", "link_forearm", "wrist", "gripper", "finger")
+    base = lab[len("actuator_"):] if lab.startswith("actuator_") else lab
+    if any(base.startswith(r) for r in arm_roles):
+        if base.startswith("shoulder_pitch"):
+            return [0.0, float(s), 0.0], None
+        root = (0, s * L["y_arm"], L["z_sp"])
+        return _unit((c.X - root[0], c.Y - root[1] + s * 40, c.Z - root[2])), None
+    # leg parts: out from the hip, mostly downward
+    root = (0, s * getattr(legs, "HIP_Y", 100.0), L["pelvis_top"])
+    return _unit((c.X - root[0], c.Y - root[1] + s * 30, c.Z - root[2])), None
+
+
+def spec(rig, L):
+    summ = mass_summary(rig.parts)
+    rows = {r["label"]: r for r in summ["rows"]}
+    parts = []
+    for p in rig.parts:
+        lab = p.label
+        layer = layer_of(lab)
+        e = {"label": lab, "name": _name(lab, layer), "layer": layer, "side": _side(lab)}
+        if layer == "actuators":
+            e["actuator"] = _actuator_id(lab)
+            e["cad_fidelity"] = "proxy"
+            e["drives"] = lab[len("actuator_"):]
+        elif lab in ELECTRONICS or lab == "camera_head":
+            e["cad_fidelity"] = "proxy"
+            e["mass_kg"] = rows[lab]["kg"]
+        else:
+            g = round(rows[lab]["kg"] * 1000)
+            e["printed"] = {"material": "PA12-CF", "grams": g, "hours": round(g / PRINT_G_PER_H, 1)}
+        d, mm = explode(p, L)
+        e["explode_dir"] = d
+        if mm:
+            e["explode_mm"] = mm
+        parts.append(e)
+    joints = []
+    for j in rig.joints:
+        j = dict(j)
+        j["origin_mm"] = [round(x, 1) + 0.0 for x in j["origin_mm"]]
+        j["axis"] = [round(x, 4) + 0.0 for x in j["axis"]]
+        for k in ("limits_deg", "limits_mm"):
+            if k in j:
+                j[k] = [round(x, 1) + 0.0 for x in j[k]]
+        joints.append(j)
+    dof = sum(1 for j in joints if j["type"] != "fixed" and "mimic" not in j["name"])
+    bb = bd.Compound(children=rig.parts).bounding_box()
+    act_kg = summ["by_kind"].get("actuator", 0)
+    x0, x1, y0, y1 = summ["support_box"]
+    com = summ["com"]
+    reach = L["z_sp"] - (L["z_wt"] - _len("wrist_roll") - GAP - PALM[2] - FINGER[2])
+    out = {
+        "spec_version": "0.2",
+        "id": "humanoid",
+        "name": "Daedalus humanoid",
+        "summary": f"A {bb.max.Z / 1000:.2f} m humanoid: the biped legs plus a turning waist, torso, two arms with "
+                   f"grippers and a camera head.",
+        "morphology": "humanoid",
+        "description": (
+            f"Assembled in cad/templates/humanoid.py from the biped legs (imported from cad/templates/biped.py) plus "
+            f"a waist yaw, a torso shell with an electronics bay (battery, driver board, compute, IMU), two 5-joint "
+            f"arms (shoulder pitch, roll, yaw, elbow, wrist roll) with a 1-servo two-finger gripper, and a head with "
+            f"a depth camera on neck yaw and pitch: {dof} actuated DoF. Built standing, arms hanging straight down, "
+            f"every joint at 0. Frame: +X forward, +Y left, +Z up, soles on z=0; joint origins and axes in that frame "
+            f"and pose. Signs (right-hand rule): pitch about +Y (shoulder - raises the arm forward, elbow - flexes, "
+            f"knee + flexes, neck + looks down); roll about +X (+ moves the hand/foot to +Y); yaw about +Z. The right "
+            f"side mirrors roll and yaw limits. gripper_mimic_<side> follows gripper_<side> (one servo, rack and "
+            f"pinion). Actuators are catalog-size proxy cylinders; electronics and camera are proxy boxes with "
+            f"assumed masses. Standing centre of mass ({com[0]:.0f}, {com[1]:.0f}, {com[2]:.0f}) mm; support box "
+            f"x {x0:.0f}..{x1:.0f}, y {y0:.0f}..{y1:.0f} mm."),
+        "requirements": {
+            "task": "Stand, walk, squat and pick up light objects with two grippers; full-body Wave 2 robot",
+            "payload_kg": 1.0,
+            "reach_mm": round(reach),
+            "height_mm": round(bb.max.Z),
+            "mass_budget_kg": 45,
+            "torque_margin_target": 1.5,
+        },
+        "parts": parts,
+        "joints": joints,
+        "assets": {"cad_module": "cad/templates/humanoid.py", "glb": "portal/public/models/humanoid.glb"},
+        "estimates": {
+            "total_mass_kg": round(summ["total_kg"], 1),
+            "actuator_mass_kg": round(act_kg, 2),
+            "notes": (f"Catalog actuator masses ({act_kg:.2f} kg) + PA12-CF printed parts at "
+                      f"{PRINT_G_PER_CM3} g/cm3 of modelled volume ({summ['by_kind'].get('printed', 0):.2f} kg) + "
+                      f"electronics and sensors as assumed ({summ['by_kind'].get('electronics', 0) + summ['by_kind'].get('sensors', 0):.2f} kg), "
+                      f"+{MISC_FRACTION:.0%} for fasteners, bearings and wiring. Computed by "
+                      f"`cad run cad/templates/humanoid.py --mass`."),
+        },
+    }
+    return out, summ, dof
+
+
+if __name__ == "__main__":
+    if "--spec" in sys.argv or "--mass" in sys.argv:
+        rig, L = build()
+        data, summ, dof = spec(rig, L)
+        if "--spec" in sys.argv:
+            path = REPO / "spec" / "examples" / "humanoid.robot.json"
+            path.write_text(json.dumps(data, indent=2) + "\n")
+            print(f"wrote {path.relative_to(REPO)}: {len(data['parts'])} parts, {len(data['joints'])} joints, {dof} DoF")
+        print(json.dumps({k: v for k, v in summ.items() if k != "rows"}, indent=1, default=float))
+        print(json.dumps({k: round(v, 3) for k, v in L.items()}, indent=1))
+        for r in sorted(summ["rows"], key=lambda r: -r["kg"])[:15]:
+            print(f"  {r['label']:32s} {r['kg']:.3f} kg  {r['kind']}")
+    else:
+        humanoid()
