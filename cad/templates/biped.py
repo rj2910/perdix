@@ -18,7 +18,7 @@ from cad import model
 from cad.build123d import configuration_sequence, free, mechanism_state
 
 # ---- Proportions (mm) -------------------------------------------------------------------------
-HIP_Y = 100.0        # half the distance between the two legs' centre planes
+HIP_Y = 110.0        # half the distance between the two legs' centre planes
 L_THIGH = 200.0      # hip pitch axis -> knee axis
 L_SHANK = 200.0      # knee axis -> ankle pitch axis
 FOOT_L, FOOT_W, FOOT_T = 220.0, 110.0, 12.0
@@ -34,8 +34,8 @@ CATALOG = {
     "myactuator-x10-200": (124.0, 63.5),
 }
 ACTUATOR = {
-    "hip_yaw": "myactuator-x8-120",
-    "hip_roll": "myactuator-x8-120",
+    "hip_yaw": "myactuator-x10-200",
+    "hip_roll": "myactuator-x10-200",
     "hip_pitch": "myactuator-x10-200",
     "knee": "myactuator-x10-200",
     "ankle_pitch": "myactuator-x8-120",
@@ -75,7 +75,8 @@ Z_HIP = Z_KNEE + L_THIGH
 # back over the roll actuator.
 Z_HIP_ROLL = Z_HIP
 THIGH_DISC = _r("hip_pitch") + 4                  # thigh yoke disc radius round the pitch axis
-X_HIP_ROLL = -(THIGH_DISC + 2 + PLATE + GAP + _len("hip_roll") / 2)   # roll actuator centre, behind the pitch actuator
+HIP_ROLL_SETBACK = 8.0                            # extra room so the thigh can swing back 30 deg under the roll bridge
+X_HIP_ROLL = -(THIGH_DISC + 2 + HIP_ROLL_SETBACK + PLATE + GAP + _len("hip_roll") / 2)   # roll actuator centre
 ROLL_SWEEP = ((_len("hip_pitch") / 2) ** 2 + (_r("hip_pitch") + PLATE) ** 2) ** 0.5   # saddle corner radius as it rolls
 Z_YAW_ARM = Z_HIP + ROLL_SWEEP + 3                # underside of the yaw bracket's arm
 Z_HIP_YAW = Z_YAW_ARM + PLATE + _len("hip_yaw") / 2
@@ -171,7 +172,7 @@ def leg(side):
     xr = X_HIP_ROLL
     yb = _cyl(_r("hip_yaw"), PLATE, (X_HIP_YAW, y0, Z_YAW_ARM + PLATE / 2), "z")
     yb += _round_z(_box(xr - (hr_half - 1), X_HIP_YAW, y0 - 30, y0 + 30, Z_YAW_ARM, Z_YAW_ARM + PLATE), 6)
-    cradle = _round_z(_box(xr - (hr_half - 1), xr + hr_half - 1, y0 - 40, y0 + 40, Z_HIP_ROLL, Z_YAW_ARM + PLATE), 6)
+    cradle = _round_z(_box(xr - (hr_half - 1), xr + hr_half - 1, y0 - (hr_r - 2), y0 + (hr_r - 2), Z_HIP_ROLL, Z_YAW_ARM + PLATE), 6)
     yb = yb + cradle - cut["hip_roll"]
     p["hip_yaw_bracket"] = _tag(yb, f"hip_yaw_bracket_{side}", C_STRUCT)
 
