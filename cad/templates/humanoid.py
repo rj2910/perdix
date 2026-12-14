@@ -217,8 +217,13 @@ def layout(pelvis):
     L["pelvis_half_w"] = max(bb.max.Y, -bb.min.Y)
     L["z_torso0"] = L["pelvis_top"] + _len("waist_yaw") + GAP
     L["z_torso1"] = L["z_torso0"] + TORSO_H
-    # Arm line: the hanging arm's widest part (shoulder roll yoke disc, r_roll + 4) clears the pelvis side.
-    L["y_arm"] = L["pelvis_half_w"] + ARM_CLEAR + _r("shoulder_roll") + 4
+    # Arm line: the hanging forearm (elbow yoke, half-width l_el/2 + GAP + PLATE, discs r_el + 4 fore and aft) stays
+    # outside the pelvis's largest radius about the waist axis, so the waist turns with the arms hanging; and the
+    # shoulder roll yoke disc (r_roll + 4) clears the pelvis side.
+    pts = [e.position_at(t) for e in pelvis.edges() for t in (0, 0.25, 0.5, 0.75, 1)]
+    L["pelvis_r"] = max(math.hypot(p.X, p.Y) for p in pts)
+    y_in = math.sqrt((L["pelvis_r"] + ARM_CLEAR) ** 2 + (_r("elbow") + 4) ** 2)
+    L["y_arm"] = max(y_in + _len("elbow") / 2 + GAP + PLATE, L["pelvis_half_w"] + ARM_CLEAR + _r("shoulder_roll") + 4)
     L["torso_half_w"] = L["y_arm"] - BOSS - _len("shoulder_pitch") / 2
     L["z_sp"] = L["z_torso1"] - SHOULDER_DROP
     L["z_sr"] = L["z_sp"] - _r("shoulder_pitch") - GAP - PLATE - _r("shoulder_roll")
