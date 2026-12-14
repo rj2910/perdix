@@ -51,9 +51,20 @@ FOREARM_START = 54.0  # forearm beam starts this far below the elbow axis (clear
 PALM = (70.0, 40.0, 16.0)       # x, y, z
 FINGER = (10.0, 30.0, 60.0)     # x, y, z
 FINGER_GAP = 12.0     # closed gap between the fingers
-HEAD = (-55.0, 65.0, 120.0, 130.0)  # back x, front x, width, height
+HEAD = (-55.0, 65.0, 130.0, 130.0)  # back x, front x, width, height
 HEAD_WALL = 3.0
-CAMERA = (25.0, 90.0, 25.0)     # depth camera block (x, y, z), RealSense-D435-class size
+HEAD_ROUND = 10.0     # vertical edge radius: the front stays flat across the bezel opening
+CAMERA = (25.0, 90.0, 25.0)     # depth camera block (x, y, z), RealSense-D435-class size, behind the bezel's brow slot
+# Face display: a 4.3-inch 800x480 IPS TFT module (the common 4.3" size class: active area 95.04 x 53.86 mm,
+# outline 105.5 x 67.2 x 3.0 mm; confirm against the chosen vendor's datasheet), behind a printed bezel.
+DISPLAY_AA = (95.04, 53.86)     # visible width (y) x height (z), mm: the texture the portal maps onto display_face
+DISPLAY_OUTLINE = (105.5, 67.2, 3.0)
+DISPLAY_FACE_T = 0.8            # thin slab for the visible surface, front face flat, normal +X
+DISPLAY_Z = 52.0                # display centre above the head's underside
+BEZEL_T = 3.0
+BEZEL_RIM = 10.0                # head shell rim round the bezel opening
+CAM_SLOT = (80.0, 12.0)         # bezel slot for the camera lenses (y x z)
+DRIVER = (12.0, 80.0, 60.0)     # display driver board (x, y, z) behind the panel
 GAP = 1.0             # running clearance
 PLATE = 8.0           # bracket / yoke plate thickness
 
@@ -90,6 +101,11 @@ ELECTRONICS = {
     "driver_board": ((80.0, 120.0, 25.0), 0.25, "electronics", "Power distribution and CAN bus board"),
     "compute": ((90.0, 110.0, 35.0), 0.35, "electronics", "Onboard computer (Jetson-class module + carrier)"),
     "imu": ((30.0, 30.0, 10.0), 0.02, "sensors", "IMU"),
+    # head (not in the torso stack)
+    "display_face": (None, 0.005, "electronics",
+                     "Face display visible area, 95.0 x 53.9 mm (800 x 480 px), front face +X"),
+    "display_panel": (None, 0.055, "electronics", "Face display module, 4.3 in 800 x 480 IPS TFT, 105.5 x 67.2 x 3 mm"),
+    "display_driver": (None, 0.030, "electronics", "Display driver board (RGB/MIPI to HDMI or USB-C), in the head"),
 }
 CAMERA_KG = 0.075
 
@@ -399,15 +415,39 @@ def neck_and_head(rig, torso, L):
         disc = _cyl(r_np + 4, PLATE, (0, sy_ * (yh + PLATE / 2), z_np), "y")
         strip = _box(-20, 20, sy_ * yh, sy_ * (yh + PLATE), z_np, zh0 + HEAD_WALL)
         hd = disc + strip if hd is None else hd + disc + strip
-    shell = _round_z(_box(hx0, hx1, -hw / 2, hw / 2, zh0, zh0 + hh), 20)
+    shell = _round_z(_box(hx0, hx1, -hw / 2, hw / 2, zh0, zh0 + hh), HEAD_ROUND)
     shell -= _round_z(_box(hx0 + HEAD_WALL, hx1 - HEAD_WALL, -hw / 2 + HEAD_WALL, hw / 2 - HEAD_WALL,
-                           zh0 + HEAD_WALL, zh0 + hh - HEAD_WALL), 17)
+                           zh0 + HEAD_WALL, zh0 + hh - HEAD_WALL), HEAD_ROUND - HEAD_WALL)
+    # Front opening for the bezel (inside the flat part of the front face).
+    oy, oz0, oz1 = hw / 2 - BEZEL_RIM, zh0 + BEZEL_RIM, zh0 + hh - BEZEL_RIM
+    assert oy <= hw / 2 - HEAD_ROUND, "bezel opening runs into the head's rounded corners"
+    shell -= _box(hx1 - HEAD_WALL - 0.5, hx1 + 1, -oy, oy, oz0, oz1)
     head = rig.add(_tag(hd + shell, "head", C_LINK))
     rig.revolute("neck_pitch", neck, head, np_at, "y", LIMITS["neck_pitch"], ACT["neck_pitch"])
 
+    # Face: bezel in the opening (flush with the head front), display module behind it, visible area in its window.
+    aw, ah = DISPLAY_AA
+    pw, ph, pt = DISPLAY_OUTLINE
+    zd = zh0 + DISPLAY_Z
     cx, cy, cz = CAMERA
-    zc = zh0 + 0.55 * hh
-    cam = rig.add(_tag(_box(hx1, hx1 + cx, -cy / 2, cy / 2, zc - cz / 2, zc + cz / 2), "camera_head", C_SENSOR))
+    zc = zd + ph / 2 + 6 + cz / 2                                   # camera brow above the panel
+    assert zc + cz / 2 <= oz1 and zd - ph / 2 >= oz0, "display + camera do not fit the bezel opening"
+    assert pw / 2 <= oy, "display module wider than the bezel opening"
+    bz = _box(hx1 - BEZEL_T, hx1, -oy, oy, oz0, oz1)
+    bz -= _box(hx1 - BEZEL_T - 1, hx1 + 1, -(aw / 2 + 0.5), aw / 2 + 0.5, zd - ah / 2 - 0.5, zd + ah / 2 + 0.5)
+    bz -= _box(hx1 - BEZEL_T - 1, hx1 + 1, -CAM_SLOT[0] / 2, CAM_SLOT[0] / 2, zc - CAM_SLOT[1] / 2, zc + CAM_SLOT[1] / 2)
+    bezel = rig.add(_tag(bz, "face_bezel", C_STRUCT))
+    rig.fasten("face_bezel_mount", head, bezel)
+    xb = hx1 - BEZEL_T                                               # bezel back face
+    panel = rig.add(_tag(_box(xb - pt, xb, -pw / 2, pw / 2, zd - ph / 2, zd + ph / 2), "display_panel", C_ELEC))
+    rig.fasten("display_panel_mount", head, panel)
+    face = rig.add(_tag(_box(xb, xb + DISPLAY_FACE_T, -aw / 2, aw / 2, zd - ah / 2, zd + ah / 2), "display_face", "#0B1114"))
+    rig.fasten("display_face_mount", panel, face)
+    dx, dy, dz = DRIVER
+    drv = rig.add(_tag(_box(xb - pt - 15 - dx, xb - pt - 15, -dy / 2, dy / 2, zd - dz / 2, zd + dz / 2),
+                       "display_driver", C_ELEC))
+    rig.fasten("display_driver_mount", head, drv)
+    cam = rig.add(_tag(_box(xb - cx, xb, -cy / 2, cy / 2, zc - cz / 2, zc + cz / 2), "camera_head", C_SENSOR))
     rig.fasten("camera_head_mount", head, cam)
 
 
@@ -556,7 +596,7 @@ def mass_summary(parts):
 
 NAMES = {
     "pelvis": "Pelvis", "torso": "Torso shell", "neck_bracket": "Neck bracket", "head": "Head",
-    "camera_head": "Head camera (depth)",
+    "camera_head": "Head camera (depth), brow above the face display", "face_bezel": "Face bezel",
 }
 
 
@@ -584,6 +624,11 @@ def explode(part, L):
     side = _side(lab)
     s = {"left": 1, "right": -1}.get(side, 0)
     c = part.center()
+    head_face = {"face_bezel": 80, "display_panel": 140, "display_face": 200, "camera_head": 120}
+    if lab in head_face:
+        return [1.0, 0.0, 0.0], head_face[lab]
+    if lab == "display_driver":
+        return [0.0, 0.0, 1.0], 380
     if lab in ELECTRONICS:
         return [1.0, 0.0, 0.0], 250
     if lab in ("torso", "actuator_waist_yaw"):
@@ -649,13 +694,19 @@ def spec(rig, L):
         "id": "humanoid",
         "name": "Daedalus humanoid",
         "summary": f"A {bb.max.Z / 1000:.2f} m humanoid: the biped legs plus a turning waist, torso, two arms with "
-                   f"grippers and a camera head.",
+                   f"grippers and a head whose screen face shows expressions.",
         "morphology": "humanoid",
         "description": (
             f"Assembled in cad/templates/humanoid.py from the biped legs (imported from cad/templates/biped.py) plus "
             f"a waist yaw, a torso shell with an electronics bay (battery, driver board, compute, IMU), two 5-joint "
-            f"arms (shoulder pitch, roll, yaw, elbow, wrist roll) with a 1-servo two-finger gripper, and a head with "
-            f"a depth camera on neck yaw and pitch: {dof} actuated DoF. Built standing, arms hanging straight down, "
+            f"arms (shoulder pitch, roll, yaw, elbow, wrist roll) with a 1-servo two-finger gripper, and a head on neck "
+            f"yaw and pitch whose face is a display: {dof} actuated DoF. Face display: 4.3-inch 800 x 480 IPS TFT "
+            f"module (outline {DISPLAY_OUTLINE[0]} x {DISPLAY_OUTLINE[1]} x {DISPLAY_OUTLINE[2]} mm; common size class, "
+            f"confirm against the chosen vendor), RGB/MIPI panel driven by display_driver (HDMI or USB-C from compute), "
+            f"set behind face_bezel. display_face is its visible area, {DISPLAY_AA[0]} mm wide x {DISPLAY_AA[1]} mm "
+            f"high (Y x Z), a {DISPLAY_FACE_T} mm slab whose front face is flat and points +X: map the animated face "
+            f"texture there (800 x 480 px, 15:9). The depth camera (camera_head) sits behind a slot in the bezel above "
+            f"the screen, at eye-brow height. Built standing, arms hanging straight down, "
             f"every joint at 0. Frame: +X forward, +Y left, +Z up, soles on z=0; joint origins and axes in that frame "
             f"and pose. Signs (right-hand rule): pitch about +Y (shoulder - raises the arm forward, elbow - flexes, "
             f"knee + flexes, neck + looks down); roll about +X (+ moves the hand/foot to +Y); yaw about +Z. The right "
