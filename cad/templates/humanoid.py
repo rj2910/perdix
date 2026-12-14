@@ -39,13 +39,13 @@ import biped as legs  # noqa: E402  (the legs builder; never edited here)
 REPO = _HERE.parent.parent
 
 # ---- Proportions (mm) -------------------------------------------------------------------------
-TORSO_H = 260.0       # torso shell height (waist flange to shoulder top)
+TORSO_H = 300.0       # torso shell height (waist flange to shoulder top)
 TORSO_D = 160.0       # torso depth (fore-aft)
 WALL = 4.0            # torso shell wall
 ARM_CLEAR = 6.0       # hanging arm's inner face to the pelvis side
 BOSS = 12.0           # shoulder boss: torso side -> shoulder pitch actuator case
 SHOULDER_DROP = 45.0  # torso top -> shoulder pitch axis
-L_UPPER = 260.0       # shoulder pitch axis -> elbow axis
+L_UPPER = 290.0       # shoulder pitch axis -> elbow axis
 L_FOREARM = 180.0     # elbow axis -> top of the wrist roll actuator
 FOREARM_START = 54.0  # forearm beam starts this far below the elbow axis (clears the elbow cradle when flexed)
 PALM = (70.0, 40.0, 16.0)       # x, y, z
@@ -157,11 +157,19 @@ AXIS_VEC = {"x": (1, 0, 0), "y": (0, 1, 0), "z": (0, 0, 1)}
 class Rig:
     """Collects parts and the joints between them (build123d joints plus a record for the spec)."""
 
-    def __init__(self):
+    def __init__(self, x0=0.0):
         self.parts = []
         self.joints = []     # spec records, in tree order
+        self.x0 = x0         # the upper body is drawn about x = 0 and placed over the pelvis centre, x = x0
+
+    def _at(self, at):
+        return (at[0] + self.x0, at[1], at[2])
 
     def add(self, part):
+        if self.x0:
+            moved = bd.Pos(self.x0, 0, 0) * part
+            moved.label, moved.color = part.label, part.color
+            part = moved
         self.parts.append(part)
         return part
 
@@ -174,6 +182,7 @@ class Rig:
                                 origin_mm=list(origin) if origin else [c.X, c.Y, c.Z]))
 
     def revolute(self, name, parent, child, at, axis, rng, actuator=None):
+        at = self._at(at)
         ax = bd.Axis(at, AXIS_VEC[axis])
         j = bd.RevoluteJoint(name, parent, axis=ax, angular_range=rng)
         bd.RigidJoint(name, child, j.location)
@@ -185,6 +194,7 @@ class Rig:
         self.joints.append(rec)
 
     def slide(self, name, parent, child, at, direction, rng, actuator=None):
+        at = self._at(at)
         ax = bd.Axis(at, direction)
         j = bd.LinearJoint(name, parent, axis=ax, linear_range=rng)
         bd.RigidJoint(name, child, bd.Location(at))
@@ -198,7 +208,7 @@ class Rig:
     def actuator(self, joint, label_joint, at, axis, parent):
         """Proxy actuator body for `joint` (label actuator_<label_joint>), case fastened to `parent`."""
         a = self.add(_tag(_cyl(_r(joint), _len(joint), at, axis), f"actuator_{label_joint}", C_MOTOR))
-        self.fasten(f"{label_joint}_mount", parent, a, origin=at, axis=AXIS_VEC[axis])
+        self.fasten(f"{label_joint}_mount", parent, a, origin=self._at(at), axis=AXIS_VEC[axis])
         return a
 
 
@@ -215,13 +225,14 @@ def layout(pelvis):
     L = {}
     L["pelvis_top"] = bb.max.Z
     L["pelvis_half_w"] = max(bb.max.Y, -bb.min.Y)
+    L["x0"] = (bb.min.X + bb.max.X) / 2          # waist axis over the pelvis centre (biped rev 2: x = X_HIP_YAW)
     L["z_torso0"] = L["pelvis_top"] + _len("waist_yaw") + GAP
     L["z_torso1"] = L["z_torso0"] + TORSO_H
     # Arm line: the hanging forearm (elbow yoke, half-width l_el/2 + GAP + PLATE, discs r_el + 4 fore and aft) stays
     # outside the pelvis's largest radius about the waist axis, so the waist turns with the arms hanging; and the
     # shoulder roll yoke disc (r_roll + 4) clears the pelvis side.
     pts = [e.position_at(t) for e in pelvis.edges() for t in (0, 0.25, 0.5, 0.75, 1)]
-    L["pelvis_r"] = max(math.hypot(p.X, p.Y) for p in pts)
+    L["pelvis_r"] = max(math.hypot(p.X - L["x0"], p.Y) for p in pts)
     y_in = math.sqrt((L["pelvis_r"] + ARM_CLEAR) ** 2 + (_r("elbow") + 4) ** 2)
     L["y_arm"] = max(y_in + _len("elbow") / 2 + GAP + PLATE, L["pelvis_half_w"] + ARM_CLEAR + _r("shoulder_roll") + 4)
     L["torso_half_w"] = L["y_arm"] - BOSS - _len("shoulder_pitch") / 2
@@ -432,7 +443,7 @@ def build():
     leg_parts = legs.biped_parts()
     pelvis = next(p for p in leg_parts if p.label == "pelvis")
     L = layout(pelvis)
-    rig = Rig()
+    rig = Rig(L["x0"])
     rig.parts = list(leg_parts)
     rig.joints = _leg_joint_records(leg_parts)
 
@@ -442,7 +453,7 @@ def build():
     rig.revolute("waist_yaw", pelvis, torso, (0, 0, L["pelvis_top"] + _len("waist_yaw")), "z",
                  LIMITS["waist_yaw"], ACT["waist_yaw"])
     for name, part in electronics_parts(L).items():
-        rig.add(part)
+        part = rig.add(part)
         rig.fasten(f"{name}_mount", torso, part)
     for side in ("left", "right"):
         arm(rig, torso, side, L)
@@ -588,7 +599,7 @@ def explode(part, L):
     if any(base.startswith(r) for r in arm_roles):
         if base.startswith("shoulder_pitch"):
             return [0.0, float(s), 0.0], None
-        root = (0, s * L["y_arm"], L["z_sp"])
+        root = (L["x0"], s * L["y_arm"], L["z_sp"])
         return _unit((c.X - root[0], c.Y - root[1] + s * 40, c.Z - root[2])), None
     # leg parts: out from the hip, mostly downward
     root = (0, s * getattr(legs, "HIP_Y", 100.0), L["pelvis_top"])
