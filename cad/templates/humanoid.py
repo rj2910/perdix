@@ -47,7 +47,7 @@ ARM_CLEAR = 6.0       # hanging arm's inner face to the pelvis side
 BOSS = 12.0           # shoulder boss: torso side -> shoulder pitch actuator case
 SHOULDER_DROP = 45.0  # torso top -> shoulder pitch axis
 L_UPPER = 290.0       # shoulder pitch axis -> elbow axis
-L_FOREARM = 180.0     # elbow axis -> top of the wrist roll actuator
+L_FOREARM = 140.0     # elbow axis -> top of the wrist roll actuator
 FOREARM_START = 54.0  # forearm beam starts this far below the elbow axis (clears the elbow cradle when flexed)
 # Five-finger hand (per side): an underactuated, printable hand a little smaller than an adult's. Palm in the arm's
 # plane (width along X, index forward), palm side facing the body; fingers hang down in a relaxed half-curl.
@@ -64,7 +64,7 @@ FINGER_BUILT = (25.0, 30.0, 20.0)                       # MCP, PIP, DIP flexion 
 FINGER_LIMITS = {"mcp": (-35, 60), "pip": (-30, 60), "dip": (-20, 60)}   # relative to the built pose
 FINGER_LIMITS_BY = {"little": {"mcp": (-35, 45)}}       # the short little finger's tip meets its palm past ~50
 FINGER_RATIO = {"mcp": 1.0, "pip": 1.0, "dip": 0.75}   # PIP and DIP follow the MCP drive (linkage/tendon)
-THUMB = dict(lengths=(25.0, 30.0, 24.0), r=8.0, w=16.0, below_top=22.0, built_rot=40.0, built=(20.0, 15.0))
+THUMB = dict(lengths=(25.0, 34.0, 27.0), r=8.0, w=16.0, below_top=48.0, built_rot=40.0, built=(20.0, 15.0))
 THUMB_LIMITS = {"rotation": (-40, 50), "mcp": (-20, 50), "ip": (-15, 50)}
 THUMB_RATIO = {"mcp": 1.0, "ip": 1.0}
 # Hand actuators: no hand actuator in actuators/catalog.json yet -> proxy micro serial-bus servo (SCS0009 class,
@@ -506,7 +506,24 @@ def neck_and_head(rig, torso, L):
     neck = rig.add(_tag(nb, "neck_bracket", C_STRUCT))
     rig.revolute("neck_yaw", torso, neck, (0, 0, z1 - WALL + GAP), "z", LIMITS["neck_yaw"], ACT["neck_yaw"])
     rig.actuator("neck_pitch", "neck_pitch", np_at, "y", neck)
+    HEAD_MODULE(rig, neck, L)
 
+
+def neck_interface(L):
+    """Where a head module mounts (root frame, built pose). A head is the child of `neck_pitch`: parent part
+    `neck_bracket`, axis +Y through `origin` (the STS3250 neck pitch servo, case on the bracket). The head's yoke
+    straddles the servo's two faces with `yoke_gap` mm between its inner faces; everything else of the head must stay
+    above `clear_z` (top of the neck bracket's disc) and outside `servo_r` of the axis."""
+    return dict(parent="neck_bracket", joint="neck_pitch", origin=(L["x0"], 0.0, L["z_np"]), axis=(0, 1, 0),
+                yoke_gap=_len("neck_pitch") + 2 * GAP, servo_r=_r("neck_pitch"), clear_z=L["z_torso1"] + GAP + PLATE,
+                limits_deg=LIMITS["neck_pitch"])
+
+
+def screen_head(rig, neck, L):
+    """The screen-face head module: yoke on the neck pitch servo, shell, bezel, display, driver and camera."""
+    z_np = L["z_np"]
+    r_np, l_np = _r("neck_pitch"), _len("neck_pitch")
+    np_at = (0, 0, z_np)
     hx0, hx1, hw, hh = HEAD
     zh0 = L["z_head0"]
     yh = l_np / 2 + GAP
@@ -549,6 +566,9 @@ def neck_and_head(rig, torso, L):
     rig.fasten("display_driver_mount", head, drv)
     cam = rig.add(_tag(_box(xb - cx, xb, -cy / 2, cy / 2, zc - cz / 2, zc + cz / 2), "camera_head", C_SENSOR))
     rig.fasten("camera_head_mount", head, cam)
+
+
+HEAD_MODULE = screen_head   # swap point: any function (rig, neck_bracket, layout) that builds a head on neck_pitch
 
 
 # ---- Legs: joints recorded from the parts biped.py built -----------------------------------------
@@ -629,8 +649,8 @@ def _hands(curl, thumb_rot, thumb_curl, sides=("left", "right"), **per_finger):
 
 HAND_POSES = {
     "hands_open": _hands(-25, -40, -15),
-    "fist": _hands(60, 45, 40, little=45),
-    "pinch": _hands(45, 30, 30, index=25),
+    "fist": _hands(60, 0, 45, little=45),         # thumb curls over the fingers, 4 mm clear
+    "pinch": _hands(45, 30, 0, index=20),        # index and thumb tips ~2 mm apart
 }
 
 
