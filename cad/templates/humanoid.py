@@ -25,6 +25,7 @@ face, with 1 mm running clearance. Units: millimetres, degrees.
 """
 import json
 import math
+import re
 import sys
 from pathlib import Path
 
@@ -495,7 +496,7 @@ def hand(rig, forearm, side, s, y, z_top, wrist_at):
     rig.couplings.append((f"curl_thumb_{side}", {f"thumb_{jn}_{side}": THUMB_RATIO[jn] for jn in ("mcp", "ip")}))
 
 
-def neck_and_head(rig, torso, L):
+def neck_and_head(rig, torso, L, head="screen"):
     z1, z_np = L["z_torso1"], L["z_np"]
     r_ny, l_ny = _r("neck_yaw"), _len("neck_yaw")
     r_np, l_np = _r("neck_pitch"), _len("neck_pitch")
@@ -511,7 +512,7 @@ def neck_and_head(rig, torso, L):
     neck = rig.add(_tag(nb, "neck_bracket", C_STRUCT))
     rig.revolute("neck_yaw", torso, neck, (0, 0, z1 - WALL + GAP), "z", LIMITS["neck_yaw"], ACT["neck_yaw"])
     rig.actuator("neck_pitch", "neck_pitch", np_at, "y", neck)
-    HEAD_MODULE(rig, neck, L)
+    HEAD_MODULES[head](rig, neck, L)
 
 
 def neck_interface(L):
@@ -573,7 +574,53 @@ def screen_head(rig, neck, L):
     rig.fasten("camera_head_mount", head, cam)
 
 
-HEAD_MODULE = screen_head   # swap point: any function (rig, neck_bracket, layout) that builds a head on neck_pitch
+EXT = {}   # label -> (kg, layer, spec entry) for parts that come from the expressive head module
+
+
+def _head_module():
+    path = _HERE.parent / "modules"
+    if str(path) not in sys.path:
+        sys.path.insert(0, str(path))
+    import expressive_head as mod
+    return mod
+
+
+def expressive_head(rig, neck, L):
+    """The expressive head module (cad/modules/expressive_head.py, never edited): built in its own frame (origin on the
+    neck-pitch axis), moved onto the humanoid's neck_pitch axis, with its `neck_adapter` as the child of `neck_pitch`."""
+    mod = _head_module()
+    mrig = mod.build()
+    mspec, _, _ = mod.spec(mrig)                      # module frame (explode directions etc.)
+    kinds = {"actuators": "actuator", "electronics": "electronics", "sensors": "sensors"}
+    EXT.clear()
+    spec_parts = {e["label"]: e for e in mspec["parts"]}
+    for r in mod.mass_rows(mrig):
+        EXT[r["label"]] = (r["kg"], kinds.get(r["layer"], "printed"), spec_parts[r["label"]])
+    off = (L["x0"], 0.0, L["z_np"])
+    adapter = mrig.parts["neck_adapter"]
+    # Connect first, with the adapter still at the module origin: connect_to puts that origin on the neck-pitch axis.
+    jt = bd.RevoluteJoint("neck_pitch", neck, axis=bd.Axis(off, (0, 1, 0)), angular_range=LIMITS["neck_pitch"])
+    bd.RigidJoint("neck_pitch", adapter, bd.Location((0, 0, 0), tuple(jt.location.orientation)))
+    jt.connect_to(adapter.joints["neck_pitch"], angle=0)
+    d = adapter.location.position
+    assert max(abs(d.X - off[0]), abs(d.Y), abs(d.Z - off[2])) < 1e-3, f"adapter landed at {d}, expected {off}"
+    for lab, part in mrig.parts.items():
+        if part is not adapter:
+            part.move(bd.Location(off))               # joints are relative to the part, so they come along
+        rig.parts.append(part)
+    for j in mrig.joints:
+        j = dict(j)
+        j["origin_mm"] = [a + b for a, b in zip(j["origin_mm"], off)]
+        rig.joints.append(j)
+    np_at = off
+    rig.joints.append(dict(name="neck_pitch", type="revolute", parent=neck.label, child="neck_adapter", axis=[0, 1, 0],
+                           origin_mm=list(np_at), limits_deg=list(LIMITS["neck_pitch"]), actuator=ACT["neck_pitch"],
+                           _driven=True))
+    rig.head_rig, rig.head_mod, rig.head_spec = mrig, mod, mspec
+
+
+HEAD_MODULES = {"screen": screen_head, "expressive": expressive_head}
+HEAD_MODULE = screen_head   # kept for older callers; build(head=...) picks from HEAD_MODULES
 
 
 # ---- Legs: joints recorded from the parts biped.py built -----------------------------------------
@@ -603,7 +650,7 @@ def _leg_joint_records(parts):
 
 
 # ---- Assembly -------------------------------------------------------------------------------------
-def build():
+def build(head="screen"):
     """All parts (legs first) and the spec joint records, standing as built."""
     leg_parts = legs.biped_parts(actuators=LEG_OVERRIDES) if LEG_OVERRIDES else legs.biped_parts()
     pelvis = next(p for p in leg_parts if p.label == "pelvis")
@@ -622,7 +669,7 @@ def build():
         rig.fasten(f"{name}_mount", torso, part)
     for side in ("left", "right"):
         arm(rig, torso, side, L)
-    neck_and_head(rig, torso, L)
+    neck_and_head(rig, torso, L, head)
     return rig, L
 
 
@@ -659,12 +706,11 @@ HAND_POSES = {
 }
 
 
-@model
-def humanoid():
-    rig, L = build()
+def _assemble(head):
+    rig, L = build(head)
     labels = [p.label for p in rig.parts]
     assert len(labels) == len(set(labels)), "part labels must be unique"
-    assembly = bd.Compound(children=rig.parts, label="daedalus_humanoid")
+    assembly = bd.Compound(children=rig.parts, label="daedalus_humanoid" if head == "screen" else "daedalus_humanoid_expressive")
     bb = assembly.bounding_box()
     assert abs(bb.min.Z) < 0.05, f"soles must sit on z = 0, got {bb.min.Z}"
     free(assembly)
@@ -678,7 +724,27 @@ def humanoid():
                                                      (5.5, "standing")])
     configuration_sequence(assembly, "grasp_cycle", [(0, "standing"), (1.5, "hands_open"), (3, "fist"),
                                                      (4.5, "pinch"), (6, "standing")])
+    if head == "expressive":
+        mod, mrig = rig.head_mod, rig.head_rig
+        for emo, aus in mod.EMOTIONS.items():
+            if aus:
+                mechanism_state(assembly, emo, **mod.pose_values(mrig, aus))
+        seq = [(0, "standing")]
+        for i, emo in enumerate(["joy", "surprise", "fear", "sadness", "disgust", "anger"]):
+            seq += [(1.5 + 2.5 * i, emo), (2.5 + 2.5 * i, emo)]
+        seq.append((seq[-1][0] + 1.5, "standing"))
+        configuration_sequence(assembly, "emotion_cycle", seq)
     return assembly
+
+
+@model
+def humanoid():
+    return _assemble("screen")
+
+
+@model
+def humanoid_expressive():
+    return _assemble("expressive")
 
 
 # ---- Mass, centre of mass and spec ------------------------------------------------------------------
@@ -714,8 +780,10 @@ def mass_table(parts):
     rows = []
     for p in parts:
         lab = p.label
-        c = p.center(bd.CenterOf.MASS)
-        if lab.startswith("actuator_"):
+        c = p.center(bd.CenterOf.MASS) if p.volume > 0 else p.center()
+        if lab in EXT:
+            kg, kind = EXT[lab][0], EXT[lab][1]
+        elif lab.startswith("actuator_"):
             aid = _actuator_id(lab)
             kg, kind = (CATALOG[aid]["mass_kg"] if aid else HAND_SERVO["kg"]), "actuator"
         elif lab in ELECTRONICS:
@@ -804,12 +872,15 @@ def explode(part, L):
     return _unit((c.X - root[0], c.Y - root[1] + s * 30, c.Z - root[2])), None
 
 
-def spec(rig, L):
+def spec(rig, L, head="screen"):
     summ = mass_summary(rig.parts)
     rows = {r["label"]: r for r in summ["rows"]}
     parts = []
     for p in rig.parts:
         lab = p.label
+        if lab in EXT:
+            parts.append(dict(EXT[lab][2]))
+            continue
         layer = layer_of(lab)
         e = {"label": lab, "name": _name(lab, layer), "layer": layer, "side": _side(lab)}
         if layer == "actuators":
@@ -908,20 +979,44 @@ def spec(rig, L):
                       f"`cad run cad/templates/humanoid.py --mass`."),
         },
     }
+    if head == "expressive":
+        mspec = rig.head_spec
+        out["id"] = "humanoid_expressive"
+        out["name"] = "Daedalus humanoid with expressive face"
+        out["summary"] = "The humanoid with a lifelike expressive face instead of a screen"
+        desc = re.sub(r"Face display:.*?eye-brow height\. ",
+                      "Head: the Eva-inspired expressive head of cad/modules/expressive_head.py (silicone mask pulled by "
+                      "12 wire muscles, two-servo jaw, eyes with cameras and eyelids, microphones, speaker, Pi 5), "
+                      "moved onto the neck_pitch axis, its neck_adapter the child of neck_pitch in place of the screen "
+                      "head; its joint names are unchanged and its expressions block is carried over below. ", out["description"])
+        desc = desc.replace("whose face is a display", "carrying the expressive head")
+        desc = desc.replace("so a screen head or an expressive head can be swapped there", "where the expressive head is mounted")
+        desc += (" Expressive-head signs: jaw + opens, eyelid_upper + closes, eye_pitch + looks down, eye_yaw + looks "
+                 "left; muscle slides move the skin along their axis.")
+        out["description"] = desc
+        out["requirements"]["task"] = ("Stand, walk, squat and pick up light objects with two five-finger hands, and show "
+                                       "the six basic emotions on a silicone face; full-body Wave 3 robot")
+        out["assets"] = {"cad_module": "cad/templates/humanoid.py", "glb": "portal/public/models/humanoid_expressive.glb"}
+        out["expressions"] = mspec["expressions"]
+        out["estimates"]["notes"] = out["estimates"]["notes"].replace("humanoid.py --mass`", "humanoid.py --head expressive --mass`") + \
+            f" Head parts come from cad/modules/expressive_head.py (head module {mspec['estimates']['total_mass_kg']} kg standalone)."
     return out, summ, dof
 
 
 if __name__ == "__main__":
+    HEAD = sys.argv[sys.argv.index("--head") + 1] if "--head" in sys.argv else "screen"
     if "--spec" in sys.argv or "--mass" in sys.argv:
-        rig, L = build()
-        data, summ, dof = spec(rig, L)
+        rig, L = build(HEAD)
+        data, summ, dof = spec(rig, L, HEAD)
         if "--spec" in sys.argv:
-            path = REPO / "spec" / "examples" / "humanoid.robot.json"
+            path = REPO / "spec" / "examples" / ("humanoid.robot.json" if HEAD == "screen" else f"humanoid_{HEAD}.robot.json")
             path.write_text(json.dumps(data, indent=2) + "\n")
             print(f"wrote {path.relative_to(REPO)}: {len(data['parts'])} parts, {len(data['joints'])} joints, {dof} DoF")
         print(json.dumps({k: v for k, v in summ.items() if k != "rows"}, indent=1, default=float))
         print(json.dumps({k: round(v, 3) for k, v in L.items()}, indent=1))
         for r in sorted(summ["rows"], key=lambda r: -r["kg"])[:15]:
             print(f"  {r['label']:32s} {r['kg']:.3f} kg  {r['kind']}")
+    elif HEAD == "expressive":
+        humanoid_expressive()
     else:
         humanoid()
