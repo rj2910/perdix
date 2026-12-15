@@ -1,12 +1,13 @@
 """Daedalus humanoid: the biped legs (imported from cad/templates/biped.py) plus a waist yaw, a torso with an
-electronics bay, two 5-joint MyActuator arms with 1-DoF grippers, and a head with a camera on a neck yaw/pitch.
+electronics bay, two 5-joint MyActuator arms with five-finger hands, and a head with a screen face on a neck yaw/pitch.
 
 The legs are not copied: `biped.biped_parts()` builds the pelvis and both legs (with their joints), so any change to
 biped.py (e.g. the Wave 2 leg revision) flows into the humanoid. Everything above the pelvis is placed from the
 pelvis as built (its top and half-width are measured from the part), so the torso and arms follow the legs.
 
-Joint layout (27 DoF): legs 2 x 6 (biped.py), waist yaw, per arm shoulder pitch -> shoulder roll -> shoulder yaw ->
-elbow -> wrist roll -> gripper (one servo, two fingers), neck yaw -> neck pitch.
+Joint layout (37 actuated DoF): legs 2 x 6 (biped.py), waist yaw, per arm shoulder pitch -> shoulder roll -> shoulder yaw ->
+elbow -> wrist roll, then a five-finger hand (6 drives: four finger MCPs, thumb rotation and thumb MCP; PIP/DIP/IP coupled),
+neck yaw -> neck pitch.
 
 Frame and signs: +X forward, +Y left, +Z up, soles on z = 0, built standing with arms hanging straight down (every
 joint at 0). Right-hand rule about each axis: pitch joints about +Y (shoulder pitch - raises the arm forward,
@@ -29,7 +30,7 @@ from pathlib import Path
 
 import build123d as bd
 from cad import model
-from cad.build123d import configuration_sequence, free, mechanism_state
+from cad.build123d import configuration_sequence, free, gear_pair, mechanism_state
 
 _HERE = Path(__file__).resolve().parent
 if str(_HERE) not in sys.path:
@@ -37,6 +38,11 @@ if str(_HERE) not in sys.path:
 import biped as legs  # noqa: E402  (the legs builder; never edited here)
 
 REPO = _HERE.parent.parent
+
+# Leg actuators for the humanoid (user-approved upgrades over the default biped: hip roll RH-25, ankle pitch X10-200,
+# ankle roll X8-120), passed to biped.py's per-joint overrides; LEG_ACT is the full joint -> catalog id map.
+LEG_OVERRIDES = getattr(legs, "HUMANOID_ACTUATORS", None)
+LEG_ACT = legs.actuators_for(LEG_OVERRIDES) if hasattr(legs, "actuators_for") else dict(getattr(legs, "ACTUATOR", {}))
 
 # ---- Proportions (mm) -------------------------------------------------------------------------
 TORSO_H = 300.0       # torso shell height (waist flange to shoulder top)
@@ -46,14 +52,44 @@ ARM_CLEAR = 6.0       # hanging arm's inner face to the pelvis side
 BOSS = 12.0           # shoulder boss: torso side -> shoulder pitch actuator case
 SHOULDER_DROP = 45.0  # torso top -> shoulder pitch axis
 L_UPPER = 290.0       # shoulder pitch axis -> elbow axis
-L_FOREARM = 180.0     # elbow axis -> top of the wrist roll actuator
+L_FOREARM = 140.0     # elbow axis -> top of the wrist roll actuator
 FOREARM_START = 54.0  # forearm beam starts this far below the elbow axis (clears the elbow cradle when flexed)
-PALM = (70.0, 40.0, 16.0)       # x, y, z
-FINGER = (10.0, 30.0, 60.0)     # x, y, z
-FINGER_GAP = 12.0     # closed gap between the fingers
-HEAD = (-55.0, 65.0, 120.0, 130.0)  # back x, front x, width, height
+# Five-finger hand (per side): an underactuated, printable hand a little smaller than an adult's. Palm in the arm's
+# plane (width along X, index forward), palm side facing the body; fingers hang down in a relaxed half-curl.
+PALM = (78.0, 32.0, 88.0)       # width (x), thickness (y), length (z)
+PALM_WALL = 3.0
+JGAP = 1.5            # knuckle gap: a segment ends this far outside the next segment's knuckle radius
+FINGERS = {           # x centre, axis-to-axis (proximal, middle, distal-to-tip-centre) mm, half-thickness r, width
+    "index": (27.75, (38.0, 23.0, 18.0), 8.0, 16.0),
+    "middle": (9.25, (41.0, 26.0, 19.0), 8.0, 16.0),
+    "ring": (-9.25, (38.0, 24.0, 18.0), 8.0, 16.0),
+    "little": (-27.75, (30.0, 19.0, 16.0), 7.0, 14.0),
+}
+FINGER_BUILT = (25.0, 30.0, 20.0)                       # MCP, PIP, DIP flexion in the built pose (deg from straight)
+FINGER_LIMITS = {"mcp": (-35, 60), "pip": (-30, 60), "dip": (-20, 60)}   # relative to the built pose
+FINGER_LIMITS_BY = {"little": {"mcp": (-35, 45)}}       # the short little finger's tip meets its palm past ~50
+FINGER_RATIO = {"mcp": 1.0, "pip": 1.0, "dip": 0.75}   # PIP and DIP follow the MCP drive (linkage/tendon)
+THUMB = dict(lengths=(25.0, 34.0, 27.0), r=8.0, w=16.0, below_top=48.0, built_rot=40.0, built=(20.0, 15.0))
+THUMB_LIMITS = {"rotation": (-40, 50), "mcp": (-20, 50), "ip": (-15, 50)}
+THUMB_RATIO = {"mcp": 1.0, "ip": 1.0}
+# Hand actuators: no hand actuator in actuators/catalog.json yet -> proxy micro serial-bus servo (SCS0009 class,
+# 23.2 x 12.1 x 25.25 mm, ~13.4 g, ~0.23 N.m); `id` stays None (no `actuator` in the spec) until the catalog has one.
+HAND_SERVO = dict(id=None, size=(12.1, 23.2, 25.25), kg=0.0134)
+HEAD = (-55.0, 65.0, 130.0, 130.0)  # back x, front x, width, height
 HEAD_WALL = 3.0
-CAMERA = (25.0, 90.0, 25.0)     # depth camera block (x, y, z), RealSense-D435-class size
+HEAD_ROUND = 10.0     # vertical edge radius: the front stays flat across the bezel opening
+CAMERA = (25.0, 90.0, 25.0)     # depth camera block (x, y, z), RealSense-D435-class size, behind the bezel's brow slot
+# Face display: a 4.3-inch 800x480 IPS TFT module (the common 4.3" size class: active area 95.04 x 53.86 mm,
+# outline 105.5 x 67.2 x 3.0 mm; confirm against the chosen vendor's datasheet), behind a printed bezel.
+DISPLAY_AA = (95.04, 53.86)     # visible width (y) x height (z), mm: the texture the portal maps onto display_face
+DISPLAY_OUTLINE = (105.5, 67.2, 3.0)
+DISPLAY_PX = (800, 480)
+DISPLAY_FACE_T = 0.8            # thin slab for the visible surface, front face flat, normal +X
+DISPLAY_Z = 52.0                # display centre above the head's underside
+BEZEL_T = 3.0
+BEZEL_RIM = 10.0                # head shell rim round the bezel opening
+CAM_SLOT = (80.0, 12.0)         # bezel slot for the camera lenses (y x z)
+DRIVER = (12.0, 80.0, 60.0)     # display driver board (x, y, z) behind the panel
 GAP = 1.0             # running clearance
 PLATE = 8.0           # bracket / yoke plate thickness
 
@@ -65,12 +101,11 @@ ACT = {
     "shoulder_yaw": "myactuator-x4-36-l",
     "elbow": "myactuator-x4-36-l",
     "wrist_roll": "feetech-sts3250",
-    "gripper": "servo-30kgcm",
     "neck_yaw": "feetech-sts3250",
     "neck_pitch": "feetech-sts3250",
 }
 
-# Joint limits (deg; gripper in mm per finger) for the LEFT side; the right mirrors roll and yaw.
+# Joint limits (deg) for the LEFT side; the right mirrors roll and yaw.
 LIMITS = {
     "waist_yaw": (-90, 90),
     "shoulder_pitch": (-180, 60),
@@ -78,7 +113,6 @@ LIMITS = {
     "shoulder_yaw": (-90, 90),
     "elbow": (-120, 0),
     "wrist_roll": (-150, 150),
-    "gripper": (0, 20),
     "neck_yaw": (-80, 80),
     "neck_pitch": (-30, 30),
 }
@@ -90,6 +124,11 @@ ELECTRONICS = {
     "driver_board": ((80.0, 120.0, 25.0), 0.25, "electronics", "Power distribution and CAN bus board"),
     "compute": ((90.0, 110.0, 35.0), 0.35, "electronics", "Onboard computer (Jetson-class module + carrier)"),
     "imu": ((30.0, 30.0, 10.0), 0.02, "sensors", "IMU"),
+    # head (not in the torso stack)
+    "display_face": (None, 0.005, "electronics",
+                     "Face display visible area, 95.0 x 53.9 mm (800 x 480 px), front face +X"),
+    "display_panel": (None, 0.055, "electronics", "Face display module, 4.3 in 800 x 480 IPS TFT, 105.5 x 67.2 x 3 mm"),
+    "display_driver": (None, 0.030, "electronics", "Display driver board (RGB/MIPI to HDMI or USB-C), in the head"),
 }
 CAMERA_KG = 0.075
 
@@ -160,6 +199,7 @@ class Rig:
     def __init__(self, x0=0.0):
         self.parts = []
         self.joints = []     # spec records, in tree order
+        self.couplings = []  # (name, {joint: ratio}) for cad.build123d.gear_pair
         self.x0 = x0         # the upper body is drawn about x = 0 and placed over the pelvis centre, x = x0
 
     def _at(self, at):
@@ -181,16 +221,20 @@ class Rig:
         self.joints.append(dict(name=name, type="fixed", parent=parent.label, child=child.label, axis=list(axis),
                                 origin_mm=list(origin) if origin else [c.X, c.Y, c.Z]))
 
-    def revolute(self, name, parent, child, at, axis, rng, actuator=None):
+    def revolute(self, name, parent, child, at, axis, rng, actuator=None, driven=None, mimic=None):
         at = self._at(at)
-        ax = bd.Axis(at, AXIS_VEC[axis])
+        vec = tuple(AXIS_VEC[axis]) if isinstance(axis, str) else tuple(axis)
+        ax = bd.Axis(at, vec)
         j = bd.RevoluteJoint(name, parent, axis=ax, angular_range=rng)
         bd.RigidJoint(name, child, j.location)
         j.connect_to(child.joints[name], angle=0)
-        rec = dict(name=name, type="revolute", parent=parent.label, child=child.label, axis=list(AXIS_VEC[axis]),
+        rec = dict(name=name, type="revolute", parent=parent.label, child=child.label, axis=list(vec),
                    origin_mm=list(at), limits_deg=list(rng))
         if actuator:
             rec["actuator"] = actuator
+        if mimic:
+            rec["mimic"] = mimic
+        rec["_driven"] = bool(actuator) if driven is None else driven
         self.joints.append(rec)
 
     def slide(self, name, parent, child, at, direction, rng, actuator=None):
@@ -240,6 +284,7 @@ def layout(pelvis):
     L["z_sr"] = L["z_sp"] - _r("shoulder_pitch") - GAP - PLATE - _r("shoulder_roll")
     L["z_el"] = L["z_sp"] - L_UPPER
     L["z_wt"] = L["z_el"] - L_FOREARM
+    L["z_palm_top"] = L["z_wt"] - _len("wrist_roll") - GAP
     L["z_np"] = L["z_torso1"] + GAP + 2 * PLATE + _r("neck_pitch")
     L["z_head0"] = L["z_np"] + _r("neck_pitch") + 4
     return L
@@ -350,28 +395,104 @@ def arm(rig, torso, side, L):
     wr_at = (0, y, z_wt - l_wr / 2)
     rig.actuator("wrist_roll", f"wrist_roll_{side}", wr_at, "z", forearm)
 
-    # Hand (turns with the wrist roll): palm, gripper servo on its outer side, two fingers sliding fore and aft.
-    px, py, pz = PALM
-    zp1 = z_wt - l_wr - GAP
-    zp0 = zp1 - pz
-    palm = rig.add(_tag(_round_z(_box(-px / 2, px / 2, y - py / 2, y + py / 2, zp0, zp1), 5),
-                        f"gripper_palm_{side}", C_GRIP))
-    rig.revolute(f"wrist_roll_{side}", forearm, palm, (0, y, z_wt - l_wr), "z", limits("wrist_roll", side),
-                 ACT["wrist_roll"])
-    g_r, g_l = _r("gripper"), _len("gripper")
-    g_at = (0, s * (L["y_arm"] + py / 2 + g_l / 2), zp1 - g_r)
-    rig.actuator("gripper", f"gripper_{side}", g_at, "y", palm)
-    fx, fy, fz = FINGER
-    fingers = {}
-    for name, sx in (("front", 1), ("back", -1)):
-        x0 = sx * FINGER_GAP / 2
-        fingers[name] = rig.add(_tag(_box(x0, x0 + sx * fx, y - fy / 2, y + fy / 2, zp0 - fz, zp0),
-                                     f"finger_{name}_{side}", C_GRIP))
-    rig.slide(f"gripper_{side}", palm, fingers["front"], (FINGER_GAP / 2 + fx / 2, y, zp0), (1, 0, 0),
-              LIMITS["gripper"], ACT["gripper"])
-    rig.slide(f"gripper_mimic_{side}", palm, fingers["back"], (-FINGER_GAP / 2 - fx / 2, y, zp0), (-1, 0, 0),
-              LIMITS["gripper"])
+    hand(rig, forearm, side, s, y, z_wt - l_wr - GAP, (0, y, z_wt - l_wr))
     return a_sp
+
+
+def _v(a, b, k=1.0):
+    return (a[0] + k * b[0], a[1] + k * b[1], a[2] + k * b[2])
+
+
+def _cross(a, b):
+    return (a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0])
+
+
+def _rot(u, a, deg):
+    """Rotate u (perpendicular to the unit axis a) about a by deg (right-hand rule)."""
+    c, sn = math.cos(math.radians(deg)), math.sin(math.radians(deg))
+    w = _cross(a, u)
+    return (u[0] * c + w[0] * sn, u[1] * c + w[1] * sn, u[2] * c + w[2] * sn)
+
+
+def _seg(origin, u, a, length, r, w, tip=False):
+    """A finger segment: knuckle cylinder (radius r, width w along the joint axis a) on its own joint, and a bar of
+    thickness 2r along u that stops r + JGAP short of the next knuckle (or, for a tip, ends in a rounded cap)."""
+    loc = bd.Location(bd.Plane(origin=origin, x_dir=u, z_dir=a))
+    body = loc * bd.Cylinder(r, w)
+    blen = length if tip else length - r - JGAP
+    body += loc * bd.Pos(blen / 2, 0, 0) * bd.Box(blen, 2 * r, w)
+    if tip:
+        body += loc * bd.Pos(length, 0, 0) * bd.Cylinder(r, w)
+    return body
+
+
+def hand(rig, forearm, side, s, y, z_top, wrist_at):
+    """Five-finger hand on the wrist roll: hollow palm holding six micro servos, four fingers (MCP driven, PIP and DIP
+    coupled) and a thumb (rotation driven, MCP driven, IP coupled). Joint positive = flexion / opposition."""
+    px, py, pz = PALM
+    zp1, zp0 = z_top, z_top - pz
+    w = PALM_WALL
+    shell = _round_z(_box(-px / 2, px / 2, y - py / 2, y + py / 2, zp0, zp1), 6)
+    shell -= _box(-px / 2 + w, px / 2 - w, y - py / 2 + w, y + py / 2 - w, zp0 + w, zp1 - w)
+    palm = rig.add(_tag(shell, f"palm_{side}", C_GRIP))
+    rig.revolute(f"wrist_roll_{side}", forearm, palm, wrist_at, "z", limits("wrist_roll", side), ACT["wrist_roll"])
+
+    sx, sy, sz = HAND_SERVO["size"]
+
+    def servo(joint, cx, z0):
+        b = rig.add(_tag(_box(cx - sx / 2, cx + sx / 2, y - sy / 2, y + sy / 2, z0, z0 + sz), f"actuator_{joint}",
+                         C_MOTOR))
+        rig.fasten(f"{joint}_mount", palm, b)
+
+    zf = zp0 + w + 1.0                       # finger servos in a row over the knuckles
+    zt = zf + sz + 4.0                       # thumb servos above them, on the thumb side
+    assert zt + sz <= zp1 - w - 1, "hand servos do not fit the palm"
+    down = (0.0, 0.0, -1.0)
+    for f, (xf, lengths, r, fw) in FINGERS.items():
+        servo(f"finger_{f}_mcp_{side}", xf, zf)
+        a = (-float(s), 0.0, 0.0)            # + flexes toward the palm side (towards the body)
+        o = (xf, y, zp0 - r - JGAP)
+        parent, cum = palm, 0.0
+        lead = f"finger_{f}_mcp_{side}"
+        for k, (jn, sn) in enumerate((("mcp", "proximal"), ("pip", "middle"), ("dip", "distal"))):
+            cum += FINGER_BUILT[k]
+            u = _rot(down, a, cum)
+            seg = rig.add(_tag(_seg(o, u, a, lengths[k], r, fw, tip=(k == 2)), f"finger_{f}_{sn}_{side}", C_GRIP))
+            name = f"finger_{f}_{jn}_{side}"
+            mim = None if jn == "mcp" else dict(joint=lead, ratio=FINGER_RATIO[jn], offset=0)
+            lim = FINGER_LIMITS_BY.get(f, {}).get(jn, FINGER_LIMITS[jn])
+            rig.revolute(name, parent, seg, o, a, lim, actuator=HAND_SERVO["id"], driven=(jn == "mcp"),
+                         mimic=mim)
+            parent, o = seg, _v(o, u, lengths[k])
+        rig.couplings.append((f"curl_{f}_{side}", {f"finger_{f}_{jn}_{side}": FINGER_RATIO[jn]
+                                                   for jn in ("mcp", "pip", "dip")}))
+
+    # Thumb: rotation (opposition) about a vertical axis just ahead of the palm's index edge, then MCP and IP.
+    th = THUMB
+    r, tw = th["r"], th["w"]
+    servo(f"thumb_rotation_{side}", FINGERS["index"][0], zt)
+    servo(f"thumb_mcp_{side}", FINGERS["middle"][0], zt)
+    ar = (0.0, 0.0, -float(s))                # + swings the thumb from forward (+X) towards the palm side
+    p0 = (px / 2 + r + JGAP, y - s * (py / 2 - r), zp1 - th["below_top"])
+    d = _rot((1.0, 0.0, 0.0), ar, th["built_rot"])
+    meta = rig.add(_tag(_seg(p0, d, (0.0, 0.0, 1.0), th["lengths"][0], r, tw), f"finger_thumb_metacarpal_{side}",
+                        C_GRIP))
+    rig.revolute(f"thumb_rotation_{side}", palm, meta, p0, ar, THUMB_LIMITS["rotation"], actuator=HAND_SERVO["id"],
+                 driven=True)
+    fdir = _cross(ar, d)                      # thumb flexion direction: across the palm when opposed
+    at = (fdir[1], -fdir[0], 0.0)             # axis with at x down = fdir
+    o = _v(p0, d, th["lengths"][0])
+    parent, cum = meta, 0.0
+    for k, (jn, sn) in enumerate((("mcp", "proximal"), ("ip", "distal"))):
+        cum += th["built"][k]
+        u = _rot(down, at, cum)
+        seg = rig.add(_tag(_seg(o, u, at, th["lengths"][k + 1], r, tw, tip=(k == 1)), f"finger_thumb_{sn}_{side}",
+                           C_GRIP))
+        mim = None if jn == "mcp" else dict(joint=f"thumb_mcp_{side}", ratio=THUMB_RATIO[jn], offset=0)
+        rig.revolute(f"thumb_{jn}_{side}", parent, seg, o, at, THUMB_LIMITS[jn], actuator=HAND_SERVO["id"],
+                     driven=(jn == "mcp"), mimic=mim)
+        parent, o = seg, _v(o, u, th["lengths"][k + 1])
+    rig.couplings.append((f"curl_thumb_{side}", {f"thumb_{jn}_{side}": THUMB_RATIO[jn] for jn in ("mcp", "ip")}))
 
 
 def neck_and_head(rig, torso, L):
@@ -390,7 +511,24 @@ def neck_and_head(rig, torso, L):
     neck = rig.add(_tag(nb, "neck_bracket", C_STRUCT))
     rig.revolute("neck_yaw", torso, neck, (0, 0, z1 - WALL + GAP), "z", LIMITS["neck_yaw"], ACT["neck_yaw"])
     rig.actuator("neck_pitch", "neck_pitch", np_at, "y", neck)
+    HEAD_MODULE(rig, neck, L)
 
+
+def neck_interface(L):
+    """Where a head module mounts (root frame, built pose). A head is the child of `neck_pitch`: parent part
+    `neck_bracket`, axis +Y through `origin` (the STS3250 neck pitch servo, case on the bracket). The head's yoke
+    straddles the servo's two faces with `yoke_gap` mm between its inner faces; everything else of the head must stay
+    above `clear_z` (top of the neck bracket's disc) and outside `servo_r` of the axis."""
+    return dict(parent="neck_bracket", joint="neck_pitch", origin=(L["x0"], 0.0, L["z_np"]), axis=(0, 1, 0),
+                yoke_gap=_len("neck_pitch") + 2 * GAP, servo_r=_r("neck_pitch"), clear_z=L["z_torso1"] + GAP + PLATE,
+                limits_deg=LIMITS["neck_pitch"])
+
+
+def screen_head(rig, neck, L):
+    """The screen-face head module: yoke on the neck pitch servo, shell, bezel, display, driver and camera."""
+    z_np = L["z_np"]
+    r_np, l_np = _r("neck_pitch"), _len("neck_pitch")
+    np_at = (0, 0, z_np)
     hx0, hx1, hw, hh = HEAD
     zh0 = L["z_head0"]
     yh = l_np / 2 + GAP
@@ -399,23 +537,50 @@ def neck_and_head(rig, torso, L):
         disc = _cyl(r_np + 4, PLATE, (0, sy_ * (yh + PLATE / 2), z_np), "y")
         strip = _box(-20, 20, sy_ * yh, sy_ * (yh + PLATE), z_np, zh0 + HEAD_WALL)
         hd = disc + strip if hd is None else hd + disc + strip
-    shell = _round_z(_box(hx0, hx1, -hw / 2, hw / 2, zh0, zh0 + hh), 20)
+    shell = _round_z(_box(hx0, hx1, -hw / 2, hw / 2, zh0, zh0 + hh), HEAD_ROUND)
     shell -= _round_z(_box(hx0 + HEAD_WALL, hx1 - HEAD_WALL, -hw / 2 + HEAD_WALL, hw / 2 - HEAD_WALL,
-                           zh0 + HEAD_WALL, zh0 + hh - HEAD_WALL), 17)
+                           zh0 + HEAD_WALL, zh0 + hh - HEAD_WALL), HEAD_ROUND - HEAD_WALL)
+    # Front opening for the bezel (inside the flat part of the front face).
+    oy, oz0, oz1 = hw / 2 - BEZEL_RIM, zh0 + BEZEL_RIM, zh0 + hh - BEZEL_RIM
+    assert oy <= hw / 2 - HEAD_ROUND, "bezel opening runs into the head's rounded corners"
+    shell -= _box(hx1 - HEAD_WALL - 0.5, hx1 + 1, -oy, oy, oz0, oz1)
     head = rig.add(_tag(hd + shell, "head", C_LINK))
     rig.revolute("neck_pitch", neck, head, np_at, "y", LIMITS["neck_pitch"], ACT["neck_pitch"])
 
+    # Face: bezel in the opening (flush with the head front), display module behind it, visible area in its window.
+    aw, ah = DISPLAY_AA
+    pw, ph, pt = DISPLAY_OUTLINE
+    zd = zh0 + DISPLAY_Z
     cx, cy, cz = CAMERA
-    zc = zh0 + 0.55 * hh
-    cam = rig.add(_tag(_box(hx1, hx1 + cx, -cy / 2, cy / 2, zc - cz / 2, zc + cz / 2), "camera_head", C_SENSOR))
+    zc = zd + ph / 2 + 6 + cz / 2                                   # camera brow above the panel
+    assert zc + cz / 2 <= oz1 and zd - ph / 2 >= oz0, "display + camera do not fit the bezel opening"
+    assert pw / 2 <= oy, "display module wider than the bezel opening"
+    bz = _box(hx1 - BEZEL_T, hx1, -oy, oy, oz0, oz1)
+    bz -= _box(hx1 - BEZEL_T - 1, hx1 + 1, -(aw / 2 + 0.5), aw / 2 + 0.5, zd - ah / 2 - 0.5, zd + ah / 2 + 0.5)
+    bz -= _box(hx1 - BEZEL_T - 1, hx1 + 1, -CAM_SLOT[0] / 2, CAM_SLOT[0] / 2, zc - CAM_SLOT[1] / 2, zc + CAM_SLOT[1] / 2)
+    bezel = rig.add(_tag(bz, "face_bezel", C_STRUCT))
+    rig.fasten("face_bezel_mount", head, bezel)
+    xb = hx1 - BEZEL_T                                               # bezel back face
+    panel = rig.add(_tag(_box(xb - pt, xb, -pw / 2, pw / 2, zd - ph / 2, zd + ph / 2), "display_panel", C_ELEC))
+    rig.fasten("display_panel_mount", head, panel)
+    face = rig.add(_tag(_box(xb, xb + DISPLAY_FACE_T, -aw / 2, aw / 2, zd - ah / 2, zd + ah / 2), "display_face", "#0B1114"))
+    rig.fasten("display_face_mount", panel, face)
+    dx, dy, dz = DRIVER
+    drv = rig.add(_tag(_box(xb - pt - 15 - dx, xb - pt - 15, -dy / 2, dy / 2, zd - dz / 2, zd + dz / 2),
+                       "display_driver", C_ELEC))
+    rig.fasten("display_driver_mount", head, drv)
+    cam = rig.add(_tag(_box(xb - cx, xb, -cy / 2, cy / 2, zc - cz / 2, zc + cz / 2), "camera_head", C_SENSOR))
     rig.fasten("camera_head_mount", head, cam)
+
+
+HEAD_MODULE = screen_head   # swap point: any function (rig, neck_bracket, layout) that builds a head on neck_pitch
 
 
 # ---- Legs: joints recorded from the parts biped.py built -----------------------------------------
 def _leg_joint_records(parts):
     by_label = {p.label: p for p in parts}
     recs = []
-    leg_act = getattr(legs, "ACTUATOR", {})
+    leg_act = LEG_ACT
     for p in parts:
         for name, j in p.joints.items():
             if not isinstance(j, bd.RevoluteJoint):
@@ -440,7 +605,7 @@ def _leg_joint_records(parts):
 # ---- Assembly -------------------------------------------------------------------------------------
 def build():
     """All parts (legs first) and the spec joint records, standing as built."""
-    leg_parts = legs.biped_parts()
+    leg_parts = legs.biped_parts(actuators=LEG_OVERRIDES) if LEG_OVERRIDES else legs.biped_parts()
     pelvis = next(p for p in leg_parts if p.label == "pelvis")
     L = layout(pelvis)
     rig = Rig(L["x0"])
@@ -470,9 +635,27 @@ POSES = {
     "squat": {**_both(**SQUAT_LEGS), **_both(shoulder_pitch=-60, elbow=-40)},
     "arms_raised": _both(shoulder_pitch=-175),
     "t_pose": {"shoulder_roll_left": 90, "shoulder_roll_right": -90},
-    "reach": {"shoulder_pitch_left": -90, "elbow_left": -30, "gripper_left": 20, "gripper_mimic_left": 20,
+    "reach": {"shoulder_pitch_left": -90, "elbow_left": -30,
               "shoulder_pitch_right": -45, "elbow_right": -100, "shoulder_yaw_right": -30,
               "waist_yaw": 20, "neck_pitch": 25, "neck_yaw": 20},
+}
+
+
+def _hands(curl, thumb_rot, thumb_curl, sides=("left", "right"), **per_finger):
+    """Hand pose by coupling value (deg of MCP from the built half-curl) per finger, plus thumb rotation and curl."""
+    out = {}
+    for side in sides:
+        for f in FINGERS:
+            out[f"curl_{f}_{side}"] = per_finger.get(f, curl)
+        out[f"thumb_rotation_{side}"] = thumb_rot
+        out[f"curl_thumb_{side}"] = thumb_curl
+    return out
+
+
+HAND_POSES = {
+    "hands_open": _hands(-25, -40, -15),
+    "fist": _hands(60, 0, 45, little=45),         # thumb curls over the fingers, 4 mm clear
+    "pinch": _hands(45, 30, 0, index=20),        # index and thumb tips ~2 mm apart
 }
 
 
@@ -485,12 +668,16 @@ def humanoid():
     bb = assembly.bounding_box()
     assert abs(bb.min.Z) < 0.05, f"soles must sit on z = 0, got {bb.min.Z}"
     free(assembly)
+    for name, ratios in rig.couplings:
+        gear_pair(assembly, name, **ratios)
     mechanism_state(assembly, "standing")
-    for name, values in POSES.items():
+    for name, values in {**POSES, **HAND_POSES}.items():
         mechanism_state(assembly, name, **values)
     configuration_sequence(assembly, "squat_cycle", [(0, "standing"), (2, "squat"), (4, "standing")])
     configuration_sequence(assembly, "reach_cycle", [(0, "standing"), (2, "reach"), (3.5, "arms_raised"),
                                                      (5.5, "standing")])
+    configuration_sequence(assembly, "grasp_cycle", [(0, "standing"), (1.5, "hands_open"), (3, "fist"),
+                                                     (4.5, "pinch"), (6, "standing")])
     return assembly
 
 
@@ -506,7 +693,7 @@ def _actuator_id(label):
     joint = label[len("actuator_"):]
     side = _side(label)
     base = joint[: -len(side) - 1] if side != "center" else joint
-    return ACT.get(base) or getattr(legs, "ACTUATOR", {}).get(base)
+    return ACT.get(base) or LEG_ACT.get(base)
 
 
 def layer_of(label):
@@ -516,7 +703,7 @@ def layer_of(label):
         return ELECTRONICS[label][2]
     if label == "camera_head":
         return "sensors"
-    if label.startswith(("gripper_", "finger_")):
+    if label.startswith(("palm_", "finger_")):
         return "gripper"
     if label.startswith(("link_", "foot_")) or label == "head":
         return "links"
@@ -530,7 +717,7 @@ def mass_table(parts):
         c = p.center(bd.CenterOf.MASS)
         if lab.startswith("actuator_"):
             aid = _actuator_id(lab)
-            kg, kind = CATALOG[aid]["mass_kg"], "actuator"
+            kg, kind = (CATALOG[aid]["mass_kg"] if aid else HAND_SERVO["kg"]), "actuator"
         elif lab in ELECTRONICS:
             kg, kind = ELECTRONICS[lab][1], ELECTRONICS[lab][2]
         elif lab == "camera_head":
@@ -556,7 +743,7 @@ def mass_summary(parts):
 
 NAMES = {
     "pelvis": "Pelvis", "torso": "Torso shell", "neck_bracket": "Neck bracket", "head": "Head",
-    "camera_head": "Head camera (depth)",
+    "camera_head": "Head camera (depth), brow above the face display", "face_bezel": "Face bezel",
 }
 
 
@@ -584,6 +771,11 @@ def explode(part, L):
     side = _side(lab)
     s = {"left": 1, "right": -1}.get(side, 0)
     c = part.center()
+    head_face = {"face_bezel": 80, "display_panel": 140, "display_face": 200, "camera_head": 120}
+    if lab in head_face:
+        return [1.0, 0.0, 0.0], head_face[lab]
+    if lab == "display_driver":
+        return [0.0, 0.0, 1.0], 380
     if lab in ELECTRONICS:
         return [1.0, 0.0, 0.0], 250
     if lab in ("torso", "actuator_waist_yaw"):
@@ -594,8 +786,14 @@ def explode(part, L):
         return [0.0, 0.0, 1.0], 300
     if lab == "pelvis":
         return [0.0, 0.0, -1.0], None
-    arm_roles = ("shoulder", "link_upper", "elbow", "link_forearm", "wrist", "gripper", "finger")
     base = lab[len("actuator_"):] if lab.startswith("actuator_") else lab
+    if lab.startswith("actuator_") and base.startswith(("finger_", "thumb_")):
+        return [0.0, float(s), 0.0], 70                        # hand servos slide out of the back of the palm
+    if lab.startswith("finger_"):                              # each finger comes apart along itself
+        knuckles = (L["x0"], s * L["y_arm"], L["z_palm_top"] - PALM[2])
+        step = {"metacarpal": 25, "proximal": 35, "middle": 60, "distal": 85}[lab.split("_")[2]]
+        return _unit((c.X - knuckles[0], c.Y - knuckles[1], c.Z - knuckles[2])), step
+    arm_roles = ("shoulder", "link_upper", "elbow", "link_forearm", "wrist", "palm")
     if any(base.startswith(r) for r in arm_roles):
         if base.startswith("shoulder_pitch"):
             return [0.0, float(s), 0.0], None
@@ -615,7 +813,12 @@ def spec(rig, L):
         layer = layer_of(lab)
         e = {"label": lab, "name": _name(lab, layer), "layer": layer, "side": _side(lab)}
         if layer == "actuators":
-            e["actuator"] = _actuator_id(lab)
+            aid = _actuator_id(lab)
+            if aid:
+                e["actuator"] = aid
+            else:
+                e["name"] += " (micro serial-bus servo, proxy; no catalog id yet)"
+                e["mass_kg"] = HAND_SERVO["kg"]
             e["cad_fidelity"] = "proxy"
             e["drives"] = lab[len("actuator_"):]
         elif lab in ELECTRONICS or lab == "camera_head":
@@ -630,42 +833,61 @@ def spec(rig, L):
             e["explode_mm"] = mm
         parts.append(e)
     joints = []
+    driven = {j["name"] for j in rig.joints
+              if j["type"] != "fixed" and "mimic" not in j and j.get("_driven", True)}
     for j in rig.joints:
-        j = dict(j)
+        j = {k: v for k, v in j.items() if not k.startswith("_")}
         j["origin_mm"] = [round(x, 1) + 0.0 for x in j["origin_mm"]]
         j["axis"] = [round(x, 4) + 0.0 for x in j["axis"]]
         for k in ("limits_deg", "limits_mm"):
             if k in j:
                 j[k] = [round(x, 1) + 0.0 for x in j[k]]
         joints.append(j)
-    dof = sum(1 for j in joints if j["type"] != "fixed" and "mimic" not in j["name"])
+    dof = len(driven)
+    hand_dof = sum(1 for n in driven if n.endswith("_left") and n.startswith(("finger_", "thumb_")))
+    f_len = FINGERS["middle"]
+    reach = L["z_sp"] - (L["z_palm_top"] - PALM[2] - f_len[2] - JGAP - sum(f_len[1]) - f_len[2])
     bb = bd.Compound(children=rig.parts).bounding_box()
     act_kg = summ["by_kind"].get("actuator", 0)
     x0, x1, y0, y1 = summ["support_box"]
     com = summ["com"]
-    reach = L["z_sp"] - (L["z_wt"] - _len("wrist_roll") - GAP - PALM[2] - FINGER[2])
     out = {
         "spec_version": "0.2",
         "id": "humanoid",
         "name": "Daedalus humanoid",
         "summary": f"A {bb.max.Z / 1000:.2f} m humanoid: the biped legs plus a turning waist, torso, two arms with "
-                   f"grippers and a camera head.",
+                   f"five-finger hands and a head whose screen face shows expressions.",
         "morphology": "humanoid",
         "description": (
             f"Assembled in cad/templates/humanoid.py from the biped legs (imported from cad/templates/biped.py) plus "
             f"a waist yaw, a torso shell with an electronics bay (battery, driver board, compute, IMU), two 5-joint "
-            f"arms (shoulder pitch, roll, yaw, elbow, wrist roll) with a 1-servo two-finger gripper, and a head with "
-            f"a depth camera on neck yaw and pitch: {dof} actuated DoF. Built standing, arms hanging straight down, "
+            f"arms (shoulder pitch, roll, yaw, elbow, wrist roll) with five-finger hands, and a head on neck "
+            f"yaw and pitch whose face is a display: {dof} actuated DoF. Face display: 4.3-inch 800 x 480 IPS TFT "
+            f"module (outline {DISPLAY_OUTLINE[0]} x {DISPLAY_OUTLINE[1]} x {DISPLAY_OUTLINE[2]} mm; common size class, "
+            f"confirm against the chosen vendor), RGB/MIPI panel driven by display_driver (HDMI or USB-C from compute), "
+            f"set behind face_bezel. display_face is its visible area, {DISPLAY_AA[0]} mm wide x {DISPLAY_AA[1]} mm "
+            f"high (Y x Z), a {DISPLAY_FACE_T} mm slab whose front face is flat and points +X: map the animated face "
+            f"texture there (800 x 480 px, 15:9). The depth camera (camera_head) sits behind a slot in the bezel above "
+            f"the screen, at eye-brow height. "
+            f"Hands: underactuated five-finger hands on the wrist roll, palm {PALM[0]:.0f} x {PALM[1]:.0f} x {PALM[2]:.0f} mm, "
+            f"middle finger {sum(FINGERS['middle'][1]) + FINGERS['middle'][2]:.0f} mm; {hand_dof} actuators per hand "
+            f"(one MCP flexion drive per finger, thumb rotation and thumb MCP), micro serial-bus servo proxies in the "
+            f"palm with no catalog id yet. Each finger's PIP and DIP and the thumb's IP follow their drive by a "
+            f"linkage/tendon (joint `mimic`: PIP 1.0, DIP 0.75, thumb IP 1.0 x the leader). Finger joint + flexes "
+            f"toward the palm; thumb_rotation + opposes; built pose is a relaxed half-curl (MCP 25, PIP 30, DIP 20 deg "
+            f"from straight), so 'open' is about -25 on each finger drive. Head module interface: the head mounts on the "
+            f"neck_pitch output (parent neck_bracket, axis +Y at the neck_pitch origin), straddling the STS3250 faces "
+            f"with a {_len('neck_pitch') + 2 * GAP:.1f} mm inner yoke gap, so a screen head or an expressive head can "
+            f"be swapped there. Built standing, arms hanging straight down, "
             f"every joint at 0. Frame: +X forward, +Y left, +Z up, soles on z=0; joint origins and axes in that frame "
             f"and pose. Signs (right-hand rule): pitch about +Y (shoulder - raises the arm forward, elbow - flexes, "
             f"knee + flexes, neck + looks down); roll about +X (+ moves the hand/foot to +Y); yaw about +Z. The right "
-            f"side mirrors roll and yaw limits. gripper_mimic_<side> follows gripper_<side> (one servo, rack and "
-            f"pinion). Actuators are catalog-size proxy cylinders; electronics and camera are proxy boxes with "
+            f"side mirrors roll and yaw limits. Arm and leg actuators are catalog-size proxy cylinders; electronics and camera are proxy boxes with "
             f"assumed masses. Standing centre of mass ({com[0]:.0f}, {com[1]:.0f}, {com[2]:.0f}) mm; support box "
             f"x {x0:.0f}..{x1:.0f}, y {y0:.0f}..{y1:.0f} mm."),
         "requirements": {
-            "task": "Stand, walk, squat and pick up light objects with two grippers; full-body Wave 2 robot",
-            "payload_kg": 1.0,
+            "task": "Stand, walk, squat and pick up light objects with two five-finger hands; full-body Wave 2 robot",
+            "payload_kg": 0.5,
             "reach_mm": round(reach),
             "height_mm": round(bb.max.Z),
             "mass_budget_kg": 45,
@@ -674,6 +896,8 @@ def spec(rig, L):
         "parts": parts,
         "joints": joints,
         "assets": {"cad_module": "cad/templates/humanoid.py", "glb": "portal/public/models/humanoid.glb"},
+        "expressions": {"screen": {"part": "display_face", "width_mm": DISPLAY_AA[0], "height_mm": DISPLAY_AA[1],
+                                   "resolution_px": list(DISPLAY_PX)}},
         "estimates": {
             "total_mass_kg": round(summ["total_kg"], 1),
             "actuator_mass_kg": round(act_kg, 2),
