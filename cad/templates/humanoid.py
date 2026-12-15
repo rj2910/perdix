@@ -673,6 +673,11 @@ def build(head="screen"):
     return rig, L
 
 
+def parts_for(robot_id):
+    """Parts of the spec `robot_id` (used by sim/build.py): humanoid, or humanoid_expressive."""
+    return build("expressive" if robot_id.endswith("_expressive") else "screen")[0]
+
+
 def _both(**v):
     return {f"{j}_{side}": a for side in ("left", "right") for j, a in v.items()}
 
