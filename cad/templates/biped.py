@@ -12,7 +12,20 @@ Units: millimetres, degrees.
 
     cad run cad/templates/biped.py
     cad model export <id> portal/public/models/biped.glb
+
+Per-joint actuator overrides (e.g. a heavier robot on the same legs):
+
+    biped_parts(actuators={"hip_roll": "myactuator-rh-25", "ankle_pitch": "myactuator-x10-200"})
+
+Any catalog id works: diameters and lengths come from actuators/catalog.json, and every bracket, yoke, clearance and
+axis height is derived from them (`geometry()`). Joints not named keep `ACTUATOR`'s choice. A larger ankle raises the
+whole leg (thigh and shank lengths stay fixed), so read heights from `geometry(...)` rather than the module constants,
+which describe the default legs only.
 """
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
 import build123d as bd
 from cad import model
 from cad.build123d import configuration_sequence, free, mechanism_state
@@ -28,12 +41,10 @@ PLATE = 8.0          # yoke / bracket plate thickness
 BEAM_X = 50.0        # thigh / shank beam depth (fore-aft)
 
 # ---- Actuators: catalog id -> (diameter, length) from actuators/catalog.json ------------------
-CATALOG = {
-    "myactuator-x6-60": (80.0, 67.5),
-    "myactuator-x8-120": (96.0, 76.0),
-    "myactuator-x10-200": (124.0, 63.5),
-}
-ACTUATOR = {
+_CATALOG_PATH = Path(__file__).resolve().parents[2] / "actuators" / "catalog.json"
+CATALOG = {a["id"]: (float(a["size_mm"]["diameter"]), float(a["size_mm"]["length"]))
+           for a in json.loads(_CATALOG_PATH.read_text())["actuators"] if "size_mm" in a}
+ACTUATOR = {  # default choice per joint (the plain biped)
     "hip_yaw": "myactuator-x10-200",
     "hip_roll": "myactuator-x10-200",
     "hip_pitch": "myactuator-x10-200",
@@ -57,31 +68,55 @@ C_LINK = "#DCE6EA"
 C_MOTOR = "#2BA9BF"
 
 
-def _r(joint):
-    return CATALOG[ACTUATOR[joint]][0] / 2
+HIP_ROLL_SETBACK = 8.0  # extra room so the thigh can swing back 30 deg under the roll bridge
 
 
-def _len(joint):
-    return CATALOG[ACTUATOR[joint]][1]
+def actuators_for(overrides=None):
+    """The joint -> catalog id map: ACTUATOR with `overrides` (joint -> id) applied. Unknown joints or ids raise."""
+    ids = dict(ACTUATOR)
+    for joint, aid in (overrides or {}).items():
+        if joint not in ids:
+            raise KeyError(f"unknown joint {joint!r}; joints are {sorted(ids)}")
+        if aid not in CATALOG:
+            raise KeyError(f"actuator {aid!r} is not in {_CATALOG_PATH.name} (or has no size_mm)")
+        ids[joint] = aid
+    return ids
 
 
-# Derived heights of each axis (sole at z = 0). Each stack leaves GAP+ between moving parts.
-Z_ANKLE_ROLL = FOOT_T + 3.0 + _r("ankle_roll")
-Z_ANKLE = Z_ANKLE_ROLL + _r("ankle_roll") + PLATE + 2.0 + _r("ankle_pitch")
-Z_KNEE = Z_ANKLE + L_SHANK
-Z_HIP = Z_KNEE + L_THIGH
-# Hip (Wave 2): a spherical hip. The roll actuator sits behind the pitch actuator at the pitch axis's height, so the
-# roll axis (along X) crosses the pitch axis; the yaw axis drops through the same point. The yaw bracket's arm reaches
-# back over the roll actuator.
-Z_HIP_ROLL = Z_HIP
-THIGH_DISC = _r("hip_pitch") + 4                  # thigh yoke disc radius round the pitch axis
-HIP_ROLL_SETBACK = 8.0                            # extra room so the thigh can swing back 30 deg under the roll bridge
-X_HIP_ROLL = -(THIGH_DISC + 2 + HIP_ROLL_SETBACK + PLATE + GAP + _len("hip_roll") / 2)   # roll actuator centre
-ROLL_SWEEP = ((_len("hip_pitch") / 2) ** 2 + (_r("hip_pitch") + PLATE) ** 2) ** 0.5   # saddle corner radius as it rolls
-Z_YAW_ARM = Z_HIP + ROLL_SWEEP + 3                # underside of the yaw bracket's arm
-Z_HIP_YAW = Z_YAW_ARM + PLATE + _len("hip_yaw") / 2
-X_HIP_YAW = X_HIP_ROLL / 2                       # yaw axis over the middle of the hip, so the hip swings less when it yaws
-PELVIS_TOP = Z_HIP_YAW + _len("hip_yaw") / 2 + 20.0
+def geometry(actuators=None):
+    """Every actuator-dependent size and axis position, for a joint -> catalog id map (overrides of ACTUATOR)."""
+    ids = actuators_for(actuators)
+    g = SimpleNamespace(ids=ids)
+    g.r = lambda joint: CATALOG[ids[joint]][0] / 2
+    g.len = lambda joint: CATALOG[ids[joint]][1]
+    _r, _len = g.r, g.len
+    # Heights of each axis (sole at z = 0). Each stack leaves GAP+ between moving parts.
+    g.Z_ANKLE_ROLL = FOOT_T + 3.0 + _r("ankle_roll")
+    g.Z_ANKLE = g.Z_ANKLE_ROLL + _r("ankle_roll") + PLATE + 2.0 + _r("ankle_pitch")
+    g.Z_KNEE = g.Z_ANKLE + L_SHANK
+    g.Z_HIP = g.Z_KNEE + L_THIGH
+    # Spherical hip: the roll actuator sits behind the pitch actuator at the pitch axis's height, so the roll axis
+    # (along X) crosses the pitch axis. The yaw bracket's arm reaches back over the roll actuator.
+    g.Z_HIP_ROLL = g.Z_HIP
+    g.THIGH_DISC = _r("hip_pitch") + 4            # thigh yoke disc radius round the pitch axis
+    g.X_HIP_ROLL = -(g.THIGH_DISC + 2 + HIP_ROLL_SETBACK + PLATE + GAP + _len("hip_roll") / 2)   # roll actuator centre
+    g.ROLL_SWEEP = ((_len("hip_pitch") / 2) ** 2 + (_r("hip_pitch") + PLATE) ** 2) ** 0.5   # saddle corner radius as it rolls
+    g.Z_YAW_ARM = g.Z_HIP + g.ROLL_SWEEP + 3      # underside of the yaw bracket's arm
+    g.Z_HIP_YAW = g.Z_YAW_ARM + PLATE + _len("hip_yaw") / 2
+    # Yaw axis over the middle of the hip, so the hip swings less when it yaws. A roll actuator longer than the default
+    # moves the axis back by 1.5x the extra half-length, keeping the rear overhang (and toes-out clearance) as built.
+    extra = max(0.0, _len("hip_roll") / 2 - CATALOG[ACTUATOR["hip_roll"]][1] / 2)
+    g.X_HIP_YAW = g.X_HIP_ROLL / 2 - 1.5 * extra
+    g.PELVIS_TOP = g.Z_HIP_YAW + _len("hip_yaw") / 2 + 20.0
+    return g
+
+
+# Module constants: the default legs (ACTUATOR). Kept for importers; use geometry(overrides) for other actuators.
+_G = geometry()
+_r, _len = _G.r, _G.len
+Z_ANKLE_ROLL, Z_ANKLE, Z_KNEE, Z_HIP = _G.Z_ANKLE_ROLL, _G.Z_ANKLE, _G.Z_KNEE, _G.Z_HIP
+Z_HIP_ROLL, THIGH_DISC, X_HIP_ROLL, ROLL_SWEEP = _G.Z_HIP_ROLL, _G.THIGH_DISC, _G.X_HIP_ROLL, _G.ROLL_SWEEP
+Z_YAW_ARM, Z_HIP_YAW, X_HIP_YAW, PELVIS_TOP = _G.Z_YAW_ARM, _G.Z_HIP_YAW, _G.X_HIP_YAW, _G.PELVIS_TOP
 SQUAT = {"hip_pitch": -95, "knee": 130, "ankle_pitch": -35}
 
 
@@ -143,13 +178,18 @@ def _beam(y0, z_bot, z_top, width):
     return beam
 
 
-def _actuator(joint, side, at, axis):
-    a = _cyl(_r(joint), _len(joint), at, axis)
+def _actuator(g, joint, side, at, axis):
+    a = _cyl(g.r(joint), g.len(joint), at, axis)
     return _tag(a, f"actuator_{joint}_{side}", C_MOTOR)
 
 
-def leg(side):
-    """One leg's parts and the world placement of each joint axis, standing straight."""
+def leg(side, g=None):
+    """One leg's parts and the world placement of each joint axis, standing straight. `g`: geometry() (default legs)."""
+    g = g or _G
+    _r, _len = g.r, g.len
+    Z_ANKLE_ROLL, Z_ANKLE, Z_KNEE, Z_HIP = g.Z_ANKLE_ROLL, g.Z_ANKLE, g.Z_KNEE, g.Z_HIP
+    Z_HIP_ROLL, X_HIP_ROLL, Z_YAW_ARM = g.Z_HIP_ROLL, g.X_HIP_ROLL, g.Z_YAW_ARM
+    Z_HIP_YAW, X_HIP_YAW = g.Z_HIP_YAW, g.X_HIP_YAW
     s = 1 if side == "left" else -1
     y0 = s * HIP_Y
     p = {}
@@ -163,7 +203,7 @@ def leg(side):
         "ankle_pitch": ((0, y0, Z_ANKLE), "y"),
         "ankle_roll": ((0, y0, Z_ANKLE_ROLL), "x"),
     }
-    act = {j: _actuator(j, side, *at[j]) for j in at}
+    act = {j: _actuator(g, j, side, *at[j]) for j in at}
     cut = {j: _cyl(_r(j) + 0.0, _len(j) + 0.0, *at[j]) for j in at}          # exact fit: bolted case
     clear = {j: _cyl(_r(j) + GAP, _len(j) + 2 * GAP, *at[j]) for j in at}   # running clearance
 
@@ -279,20 +319,27 @@ def limits(joint, side):
     return lo, hi
 
 
-def pelvis_part(cuts):
-    w = HIP_Y + _r("hip_yaw") + 12
-    z0 = Z_HIP_YAW - _len("hip_yaw") / 2 + 2
-    x0 = X_HIP_YAW
-    body = _round_z(_box(x0 - 80, x0 + 80, -w, w, z0, PELVIS_TOP), 24)
-    body -= _round_z(_box(x0 - 55, x0 + 55, -38, 38, z0, PELVIS_TOP - 10), 10)     # centre pocket (battery / electronics bay)
+def pelvis_part(cuts, g=None):
+    g = g or _G
+    w = HIP_Y + g.r("hip_yaw") + 12
+    z0 = g.Z_HIP_YAW - g.len("hip_yaw") / 2 + 2
+    x0 = g.X_HIP_YAW
+    body = _round_z(_box(x0 - 80, x0 + 80, -w, w, z0, g.PELVIS_TOP), 24)
+    body -= _round_z(_box(x0 - 55, x0 + 55, -38, 38, z0, g.PELVIS_TOP - 10), 10)     # centre pocket (battery / electronics bay)
     for c in cuts:
         body -= c
     return _tag(body, "pelvis", C_STRUCT)
 
 
-def biped_parts():
-    legs = {side: leg(side) for side in ("left", "right")}
-    pelvis = pelvis_part([legs[s][3]["hip_yaw"] for s in legs])
+def biped_parts(actuators=None):
+    """Pelvis and both legs with their joints, standing as built.
+
+    actuators: optional joint -> catalog id overrides, e.g. {"hip_roll": "myactuator-rh-25"}; joints are the keys of
+    ACTUATOR. Labels and joint names do not change; the actuator bodies, brackets and axis heights follow the ids.
+    """
+    g = geometry(actuators)
+    legs = {side: leg(side, g) for side in ("left", "right")}
+    pelvis = pelvis_part([legs[s][3]["hip_yaw"] for s in legs], g)
     parts = [pelvis]
     for side, (p, act, axes, _) in legs.items():
         p["pelvis"] = pelvis
@@ -320,10 +367,10 @@ def _both(**v):
     return out
 
 
-@model
-def biped():
-    parts = biped_parts()
-    assembly = bd.Compound(children=parts, label="daedalus_biped")
+def biped_assembly(actuators=None, label="daedalus_biped"):
+    """biped_parts() as a free-floating assembly with the named poses and the squat motion."""
+    parts = biped_parts(actuators)
+    assembly = bd.Compound(children=parts, label=label)
     bb = assembly.bounding_box()
     assert abs(bb.min.Z) < 0.05, f"soles must sit on z = 0, got {bb.min.Z}"
     free(assembly)
@@ -337,5 +384,25 @@ def biped():
     return assembly
 
 
+# The humanoid's leg actuators (user-approved upgrades for a 36 kg humanoid carrying 2 kg).
+HUMANOID_ACTUATORS = {
+    "hip_roll": "myactuator-rh-25",
+    "ankle_pitch": "myactuator-x10-200",
+    "ankle_roll": "myactuator-x8-120",
+}
+
+
+@model
+def biped():
+    return biped_assembly()
+
+
+@model
+def biped_humanoid_legs():
+    """The same legs with HUMANOID_ACTUATORS: a check model for the overrides (no spec or GLB of its own)."""
+    return biped_assembly(HUMANOID_ACTUATORS)
+
+
 if __name__ == "__main__":
     biped()
+    biped_humanoid_legs()
