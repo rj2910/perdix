@@ -100,13 +100,13 @@ JAW_R, JAW_L = 13.0, 34.0
 
 # Face muscles: name -> (y, z on the face, axis for the left side, travel limits mm, bank, slot y, parent)
 MUSCLES = {
-    "brow_inner": (14, 178, (0, 0.3, 0.954), (-5, 8), "upper", 7.6, "skull_face"),
-    "brow_outer": (40, 178, (0, 0.2, 0.98), (0, 8), "upper", 22.8, "skull_face"),
+    "brow_inner": (14, 178, (-0.4, 0.25, 0.88), (-5, 8), "upper", 7.6, "skull_face"),
+    "brow_outer": (40, 178, (-0.45, 0.25, 0.86), (0, 8), "upper", 22.8, "skull_face"),
     "cheek": (38, 118, (-0.3, 0.3, 0.905), (0, 8), "upper", 38.0, "skull_face"),
     "lip_corner_up": (25, 93, (-0.4, 0.55, 0.733), (0, 12), "lower", 22.8, "skull_face"),
-    "lip_corner_down": (26, 76, (-0.3, 0.45, -0.841), (0, 10), "lower", 38.0, "jaw"),
+    "lip_corner_down": (26, 76, (-0.55, 0.4, -0.73), (0, 10), "lower", 38.0, "jaw"),
     "upper_lip": (0, 96, (0, 0, 1), (0, 8), "lower", 7.6, "skull_face"),
-    "lower_lip": (0, 74, (0, 0, -1), (0, 10), "lower", -7.6, "jaw"),
+    "lower_lip": (0, 74, (-0.5, 0, -0.866), (0, 10), "lower", -7.6, "jaw"),
 }
 CENTRE_MUSCLES = ("upper_lip", "lower_lip")
 UPPER_BANK = dict(x=(20.0, 42.8), z0=183.0)       # servo bodies stand on bank_upper_bracket (z 180..183)
@@ -337,9 +337,9 @@ def build():
         for side, s in (sides if m not in CENTRE_MUSCLES else (("center", 1),)):
             name = m if side == "center" else f"{m}_{side}"
             yy = s * y
-            axis = (ax[0], s * ax[1], ax[2])
+            axis = _unit((ax[0], s * ax[1], ax[2]))
             fx = front_x(yy, z, T_MASK)
-            p = (fx - 1.2, yy, z)
+            p = (fx - 2.2, yy, z)     # recessed 1 mm into the skull pocket
             a = _box(p[0] - 1.2, p[0] + 1.2, yy - 3.5, yy + 3.5, z - 3.5, z + 3.5) & S2
             anchors[name] = (p, axis, lim, parent, bank, slot * (1 if side != "right" else -1), m)
             rig.add(a, f"anchor_{name}", C_ANCHOR, "skin", density=PETG,
@@ -386,7 +386,7 @@ def build():
         bd.Wire.make_polygon([(fx_n - 3, 15, 104), (fx_n + 17, 0, 104), (fx_n - 3, -15, 104)], close=True),
         bd.Wire.make_polygon([(fx_n - 3, 6, 140), (fx_n + 2, 0, 140), (fx_n - 3, -6, 140)], close=True)])
     mask = ((shell_skin & _box(X_SEAM, 300, -200, 200, Z_BASE + 4, 400)) - sweep) + (nose - S2)
-    mask = mask - _cyl(15, 60, (ex + 10, ey, ez), "x") - _cyl(15, 60, (ex + 10, -ey, ez), "x")
+    mask = mask - _cyl(16, 60, (ex + 10, ey, ez), "x") - _cyl(16, 60, (ex + 10, -ey, ez), "x")
     rig.add(_solid(mask), "mask", C_SKIN, "skin", density=ECOFLEX,
             name="Silicone mask (Ecoflex 00-30, 2 mm)")
     rig.fasten("mask_mount", "skull_face", "mask")
@@ -421,8 +421,8 @@ def build():
         c = (ex, yc, ez)
         g = _box(ex - 17, ex - 14, yc - 4, yc + 4, ez - 17.5, ez + 17.5)
         for sz in (1, -1):
-            g += _box(ex - 17, ex + 2, yc - 4, yc + 4, ez + sz * 15, ez + sz * 17.5)
-        g += _box(ex - 17, ex + 2, yc - s * 14.5, yc - s * 16.5, ez - 4, ez + 4)   # inner pitch lug
+            g += _box(ex - 17, ex - 1, yc - 4, yc + 4, ez + sz * 15, ez + sz * 17.5)
+        g += _box(ex - 17, ex - 1, yc - s * 14.5, yc - s * 16.5, ez - 4, ez + 4)   # inner pitch lug
         g += _box(ex - 17, ex - 14, yc - s * 4, yc - s * 16.5, ez - 4, ez + 4)
         rig.add(g, f"eye_gimbal_{side}", C_STRUCT, "links", density=PETG, name=f"Eye gimbal ({side})")
         seam_back = bd.Pos(*c) * bd.Rot(0, 0, 180)    # sphere seam to the back: booleans across it fail
@@ -434,7 +434,8 @@ def build():
                 name=f"Eye camera ({side}, 8.5 mm module, lens = pupil)")
         shell_l = seam_back * (bd.Sphere(LID_R[1]) - bd.Sphere(LID_R[0]))
         upper = shell_l & _box(ex + 3, ex + 30, yc - 30, yc + 30, ez + 5, ez + 30)
-        lower = shell_l & _box(ex + 3, ex + 30, yc - 30, yc + 30, ez - 30, ez - 7)
+        shell_lo = seam_back * (bd.Sphere(LID_R[1] + 1.1) - bd.Sphere(LID_R[0] + 1.1))   # closes over the upper
+        lower = shell_lo & _box(ex + 3, ex + 30, yc - 30, yc + 30, ez - 30, ez - 7)
         assert upper.volume > 50 and lower.volume > 30, "eyelid boolean failed"
         rig.add(upper, f"eyelid_upper_{side}", C_SKIN, "links", density=PETG, name=f"Upper eyelid ({side})")
         rig.add(lower, f"eyelid_lower_{side}", C_SKIN, "links", density=PETG, name=f"Lower eyelid ({side})")
@@ -474,10 +475,11 @@ def build():
 
     # Muscle joints and Bowden tubes (simple polylines: servo horn -> waypoints -> exit through the skull).
     for name, (p, axis, lim, parent, bank, slot, m) in anchors.items():
+        axis = _unit(axis)
         rig.slide(name, parent, f"anchor_{name}", p, axis, lim)
         s = 1 if p[1] >= 0 else -1
         h = horns[name]
-        far = [p[i] + axis[i] * (lim[1] + 5) for i in range(3)]
+        far = [p[i] + axis[i] * (lim[1] + 9) for i in range(3)]
         exit_ = (front_x(far[1], far[2], T_MASK + T_SKULL) - 4, far[1], far[2])
         if m in ("brow_inner", "brow_outer"):
             path, jaw_path = [h, (h[0], h[1], 214), (62, h[1] * 1.15, 212), exit_], None
