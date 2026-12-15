@@ -39,6 +39,11 @@ import biped as legs  # noqa: E402  (the legs builder; never edited here)
 
 REPO = _HERE.parent.parent
 
+# Leg actuators for the humanoid (user-approved upgrades over the default biped: hip roll RH-25, ankle pitch X10-200,
+# ankle roll X8-120), passed to biped.py's per-joint overrides; LEG_ACT is the full joint -> catalog id map.
+LEG_OVERRIDES = getattr(legs, "HUMANOID_ACTUATORS", None)
+LEG_ACT = legs.actuators_for(LEG_OVERRIDES) if hasattr(legs, "actuators_for") else dict(getattr(legs, "ACTUATOR", {}))
+
 # ---- Proportions (mm) -------------------------------------------------------------------------
 TORSO_H = 300.0       # torso shell height (waist flange to shoulder top)
 TORSO_D = 160.0       # torso depth (fore-aft)
@@ -575,7 +580,7 @@ HEAD_MODULE = screen_head   # swap point: any function (rig, neck_bracket, layou
 def _leg_joint_records(parts):
     by_label = {p.label: p for p in parts}
     recs = []
-    leg_act = getattr(legs, "ACTUATOR", {})
+    leg_act = LEG_ACT
     for p in parts:
         for name, j in p.joints.items():
             if not isinstance(j, bd.RevoluteJoint):
@@ -600,7 +605,7 @@ def _leg_joint_records(parts):
 # ---- Assembly -------------------------------------------------------------------------------------
 def build():
     """All parts (legs first) and the spec joint records, standing as built."""
-    leg_parts = legs.biped_parts()
+    leg_parts = legs.biped_parts(actuators=LEG_OVERRIDES) if LEG_OVERRIDES else legs.biped_parts()
     pelvis = next(p for p in leg_parts if p.label == "pelvis")
     L = layout(pelvis)
     rig = Rig(L["x0"])
@@ -688,7 +693,7 @@ def _actuator_id(label):
     joint = label[len("actuator_"):]
     side = _side(label)
     base = joint[: -len(side) - 1] if side != "center" else joint
-    return ACT.get(base) or getattr(legs, "ACTUATOR", {}).get(base)
+    return ACT.get(base) or LEG_ACT.get(base)
 
 
 def layer_of(label):
