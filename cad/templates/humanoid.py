@@ -47,7 +47,7 @@ LEG_ACT = legs.actuators_for(LEG_OVERRIDES) if hasattr(legs, "actuators_for") el
 # Wave 4 prototype: the RSU parallel ankle (biped.py ankle="parallel"); its two ankle motors are "ankle_a" / "ankle_b".
 LEG_OVERRIDES_PARALLEL = getattr(legs, "HUMANOID_ACTUATORS_PARALLEL", None)
 LEG_ACT_PARALLEL = legs.actuators_for(LEG_OVERRIDES_PARALLEL, ankle="parallel") if hasattr(legs, "PARALLEL_ACTUATOR") else {}
-LEG_ACT_ALL = {**LEG_ACT_PARALLEL, **LEG_ACT}   # for part -> catalog id lookups (keys do not clash)
+_ANKLE = {"mode": "serial"}   # set by build(): which leg map part -> catalog id lookups use
 
 # ---- Proportions (mm) -------------------------------------------------------------------------
 TORSO_H = 300.0       # torso shell height (waist flange to shoulder top)
@@ -663,6 +663,7 @@ def _leg_joint_records(parts):
 # ---- Assembly -------------------------------------------------------------------------------------
 def build(head="screen", ankle="serial"):
     """All parts (legs first) and the spec joint records, standing as built. ankle: "serial" or "parallel" (RSU)."""
+    _ANKLE["mode"] = ankle
     if ankle == "parallel":
         leg_parts = legs.biped_parts(actuators=LEG_OVERRIDES_PARALLEL, ankle="parallel")
     else:
@@ -793,7 +794,7 @@ def _actuator_id(label):
     joint = label[len("actuator_"):]
     side = _side(label)
     base = joint[: -len(side) - 1] if side != "center" else joint
-    return ACT.get(base) or LEG_ACT_ALL.get(base)
+    return ACT.get(base) or (LEG_ACT_PARALLEL if _ANKLE["mode"] == "parallel" else LEG_ACT).get(base)
 
 
 def layer_of(label):

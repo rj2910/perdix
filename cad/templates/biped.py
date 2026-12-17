@@ -102,6 +102,7 @@ CROSS = 12.0              # half-size of the universal joint's centre block
 PIN_R = 6.0               # cross pin radius
 SHANK_FORK_Y = (21.0, 29.0)   # |y| of the shank's fork plates (pitch pin), from the leg's centre plane
 FOOT_FORK_X = (14.0, 22.0)    # |x| of the foot's fork plates (roll pin)
+KNEE_FLANGE_R = 38.0      # parallel ankle: the shank's knee yoke discs (output-flange size), clear of crank a
 C_LINKAGE = "#8A99A3"
 
 
@@ -134,9 +135,11 @@ def geometry(actuators=None, ankle="serial"):
         g.H_A = L_SHANK_PARALLEL - _r("knee") - 2 - 12 - 2 - _r("ankle_a")
         g.H_B = g.H_A - _r("ankle_a") - _r("ankle_b") - 8
         g.LEN_M = max(_len("ankle_a"), _len("ankle_b"))
-        # Cranks run outside the knee yoke's plates (they swing up to ~66 deg, past the yoke's disc): crank inner face
-        # from the leg's centre plane, then the rod plane.
-        g.CRANK_IN = max(g.LEN_M / 2 + GAP, _len("knee") / 2 + GAP + PLATE + GAP)
+        # Cranks run just outside the knee actuator's faces, in the same plane as the shank's knee yoke plates. Those
+        # plates are cut down to the actuator's output flange (KNEE_FLANGE_R) with their struts behind the knee axis,
+        # so motor a's crank can swing up (~66 deg) past them. Crank inner face from the leg's centre plane, then the
+        # rod plane.
+        g.CRANK_IN = max(g.LEN_M / 2 + GAP, _len("knee") / 2 + GAP)
         g.ROD_Y = g.CRANK_IN + PLATE + GAP + ROD_R
         g.FOOT_W = max(FOOT_W, 2 * (g.ROD_Y + 6))                 # the rods' ball studs stay on the sole
         g.rsu = {s: _rsu_ankle(g, s) for s in ("left", "right")}
@@ -427,8 +430,13 @@ def _lower_leg_parallel(g, side, p, axes, cut):
     # Shank: knee yoke, a frame box under it, a front spine, a clamp round the front of each motor, a cradle under
     # motor b and the fork that carries the cross's pitch pin.
     yoke_half = kn_half + GAP
-    sh = _yoke_plates("y", (0, y0, g.Z_KNEE), yoke_half, kn_r + 4, BEAM_X, kn_r + 4)
     z_box = g.Z_KNEE - kn_r - 2
+    sh = None
+    for sy in (1, -1):   # knee yoke: flange-size discs, struts behind the axis down to the frame box
+        yc = y0 + sy * (yoke_half + PLATE / 2)
+        plate = _cyl(KNEE_FLANGE_R, PLATE, (0, yc, g.Z_KNEE), "y")
+        plate += _box(-BEAM_X / 2, 0, yc - PLATE / 2, yc + PLATE / 2, z_box - 12, g.Z_KNEE)
+        sh = plate if sh is None else sh + plate
     sh += _box(-BEAM_X / 2, x_front + spine_t, y0 - half, y0 + half, z_box - 12, z_box)
     sh += _round_z(_box(x_front, x_front + spine_t, y0 - 30, y0 + 30, zb - 30, z_box), 4)
     for zc, rm in ((za, ra), (zb, rb)):
@@ -656,7 +664,9 @@ HUMANOID_ACTUATORS = {
 
 
 # The humanoid's legs with the parallel ankle: hip roll upgrade kept; two X8-120 replace the X10-200 + X8-120 pair.
-HUMANOID_ACTUATORS_PARALLEL = {"hip_roll": "myactuator-rh-25"}
+# Knee X12-320 (85 N m rated): the two stacked ankle motors need a 331 mm shank, which loads the knee more than the
+# serial legs' 200 mm one (X10-200 gave 1.09x on the realistic poses).
+HUMANOID_ACTUATORS_PARALLEL = {"hip_roll": "myactuator-rh-25", "knee": "myactuator-x12-320"}
 
 
 @model
