@@ -95,7 +95,7 @@ PARALLEL_ACTUATOR = {k: v for k, v in ACTUATOR.items() if k not in ("ankle_pitch
 PARALLEL_ACTUATOR.update({"ankle_a": "myactuator-x8-120", "ankle_b": "myactuator-x8-120"})
 ANKLE_U_H = 40.0          # universal-joint centre U0 above the sole's top face
 L_SHANK_PARALLEL = 331.0  # knee axis -> U0: knee at 383 mm, as the humanoid's serial legs
-CRANK = 70.0              # crank length = fore-aft offset of the rod's foot end (pitch lever 1:1)
+CRANK = 75.0              # crank length = fore-aft offset of the rod's foot end (pitch lever 1:1)
 ROD_Z = -10.0             # rod's foot end (ball stud centre) relative to U0
 ROD_R = 4.0               # rod radius
 CROSS = 12.0              # half-size of the universal joint's centre block
@@ -664,9 +664,9 @@ HUMANOID_ACTUATORS = {
 
 
 # The humanoid's legs with the parallel ankle: hip roll upgrade kept; two X8-120 replace the X10-200 + X8-120 pair.
-# Knee X12-320 (85 N m rated): the two stacked ankle motors need a 331 mm shank, which loads the knee more than the
-# serial legs' 200 mm one (X10-200 gave 1.09x on the realistic poses).
-HUMANOID_ACTUATORS_PARALLEL = {"hip_roll": "myactuator-rh-25", "knee": "myactuator-x12-320"}
+# Knee RH-25 (108 N m rated, verified): the two stacked ankle motors need a 331 mm shank, which loads the knee more
+# than the serial legs' 200 mm one (X10-200 gave 1.09x; X12-320 1.36x once the arm upgrades raised the mass).
+HUMANOID_ACTUATORS_PARALLEL = {"hip_roll": "myactuator-rh-25", "knee": "myactuator-rh-25"}
 
 
 @model

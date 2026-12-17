@@ -109,6 +109,15 @@ ACT = {
     "neck_yaw": "feetech-sts3250",
     "neck_pitch": "feetech-sts3250",
 }
+ACT_BASE = dict(ACT)
+# Wave 4 (parallel-ankle humanoid): the sizing engine's recommendations for the arms, which fail with the heavier
+# expressive head robot's arm loads (shoulder pitch 0.96x, shoulder roll 1.22x, elbow 1.20x on the realistic poses).
+# The arm brackets, yokes and offsets follow the larger actuators (they are derived from the catalog sizes).
+ARM_UPGRADES_PARALLEL = {
+    "shoulder_pitch": "myactuator-x8-120",
+    "shoulder_roll": "myactuator-x8-120",
+    "elbow": "myactuator-x6-60",
+}
 
 # Joint limits (deg) for the LEFT side; the right mirrors roll and yaw.
 LIMITS = {
@@ -284,7 +293,11 @@ def layout(pelvis):
     L["pelvis_r"] = max(math.hypot(p.X - L["x0"], p.Y) for p in pts)
     y_in = math.sqrt((L["pelvis_r"] + ARM_CLEAR) ** 2 + (_r("elbow") + 4) ** 2)
     L["y_arm"] = max(y_in + _len("elbow") / 2 + GAP + PLATE, L["pelvis_half_w"] + ARM_CLEAR + _r("shoulder_roll") + 4)
-    L["torso_half_w"] = L["y_arm"] - BOSS - _len("shoulder_pitch") / 2
+    # Torso side: BOSS inside the shoulder pitch case, and clear of the shoulder roll yoke discs (r_roll + 4 about the
+    # arm line); a larger roll actuator narrows the torso and lengthens the boss, so the arm line stays put.
+    L["torso_half_w"] = min(L["y_arm"] - BOSS - _len("shoulder_pitch") / 2,
+                            L["y_arm"] - _r("shoulder_roll") - 4 - 1.5)   # 1.5 mm: the X6-60 build had 1.75
+    L["boss"] = L["y_arm"] - _len("shoulder_pitch") / 2 - L["torso_half_w"]
     L["z_sp"] = L["z_torso1"] - SHOULDER_DROP
     L["z_sr"] = L["z_sp"] - _r("shoulder_pitch") - GAP - PLATE - _r("shoulder_roll")
     L["z_el"] = L["z_sp"] - L_UPPER
@@ -304,7 +317,8 @@ def torso_part(L):
     shell -= _cyl(12, 3 * WALL, (0, 0, z1 - WALL / 2), "z")               # neck shaft hole
     rb = _r("shoulder_pitch") - 5
     for s in (1, -1):
-        shell += _cyl(rb, BOSS + WALL, (0, s * (hw - WALL + (BOSS + WALL) / 2), L["z_sp"]), "y")
+        boss = L.get("boss", BOSS)
+        shell += _cyl(rb, boss + WALL, (0, s * (hw - WALL + (boss + WALL) / 2), L["z_sp"]), "y")
     return _tag(shell, "torso", C_STRUCT)
 
 
@@ -339,13 +353,14 @@ def arm(rig, torso, side, L):
         return s * a, s * b
 
     # Shoulder pitch: case on the torso boss.
-    sp_at = (0, s * (hw + BOSS + l_sp / 2), z_sp)
+    boss = L.get("boss", BOSS)
+    sp_at = (0, s * (hw + boss + l_sp / 2), z_sp)
     a_sp = rig.actuator("shoulder_pitch", f"shoulder_pitch_{side}", sp_at, "y", torso)
 
     # Shoulder bracket (turns with shoulder pitch): disc on the pitch output face, outer strip, cradle over the roll actuator.
     sr_at = (0, y, z_sr)
     cut_sr = _cyl(r_sr, l_sr, sr_at, "x")
-    yo = hw + BOSS + l_sp + GAP
+    yo = hw + boss + l_sp + GAP
     xw = l_sr / 2 - 1
     br = _cyl(r_sp + 4, PLATE, (0, s * (yo + PLATE / 2), z_sp), "y")
     br += _box(-xw, xw, *Y(yo, yo + PLATE), z_sr, z_sp)
@@ -664,6 +679,10 @@ def _leg_joint_records(parts):
 def build(head="screen", ankle="serial"):
     """All parts (legs first) and the spec joint records, standing as built. ankle: "serial" or "parallel" (RSU)."""
     _ANKLE["mode"] = ankle
+    ACT.clear()                      # module-level helpers read ACT at call time
+    ACT.update(ACT_BASE)
+    if ankle == "parallel":
+        ACT.update(ARM_UPGRADES_PARALLEL)
     if ankle == "parallel":
         leg_parts = legs.biped_parts(actuators=LEG_OVERRIDES_PARALLEL, ankle="parallel")
     else:
