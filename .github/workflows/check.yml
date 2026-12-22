@@ -9,14 +9,14 @@ on:
     inputs:
       daedalus_ref:
         description: Daedalus branch, tag or commit to compare against (upstream job)
-        default: claude/streamlined-strength-pages-256158
+        default: main
   schedule:
     - cron: "23 6 * * 1"  # weekly: has the CAD moved on in Daedalus?
 
 env:
   CAD_VERSION: "0.11.30"
   DAEDALUS_REPO: rj2910/Daedalus
-  DAEDALUS_REF: ${{ inputs.daedalus_ref || 'claude/streamlined-strength-pages-256158' }}
+  DAEDALUS_REF: ${{ inputs.daedalus_ref || 'main' }}
   CAD_TELEMETRY: "0"
   DO_NOT_TRACK: "1"
   CAD_UPDATE_CHECK: "0"
