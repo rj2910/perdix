@@ -1,0 +1,17 @@
+{
+  "_about": "What tools/ci_check.py expects. Recorded on 22 Dec 2026 from Daedalus d4f0a6b (cad 0.11.30, macOS). Change a number only on purpose, in the same commit as the CAD change that moved it.",
+  "build": {"parts": 211, "joints": 73},
+  "clash_poses": ["squat", "stride", "splay", "legs_in", "knee_up", "ankle_corners", "ankle_corners_b", "t_pose", "arms_raised",
+                  "carry", "elbows_full", "waist_turn", "home", "legs_wide", "knee_full", "lean_side", "waist_full", "lean_forward",
+                  "lean_back", "lean_corner", "lean_corner_b", "wrists", "wrists_b", "wrists_c"],
+  "fe": {
+    "_about": "Safety factor at yield (7075-T6, 503 MPa) from tools/streamlined_checks/mountparts.py + fe.py. A case fails below the floor, or below tolerance x its recorded value (meshes differ a little between machines).",
+    "floor": 2.0,
+    "tolerance": 0.9,
+    "cases": {
+      "waist_yaw_cup": {"lean_peak": 6.0, "side_peak": 5.3},
+      "hip_yaw_cup_toe": {"2g": 4.2},
+      "shoulder_bracket": {"reach_fwd": 15, "reach_side": 17, "peak_fwd": 5.3, "peak_side": 5.9, "peak_twist": 2.4}
+    }
+  }
+}

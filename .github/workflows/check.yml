@@ -1,0 +1,68 @@
+name: check
+
+# Builds the whole streamlined humanoid's CAD (about 30 s), checks 24 poses for clashes, reruns the bolt sums and
+# eight stress cases on three motor mounts. The 1 h job in Daedalus is the simulation-model rebuild, not this.
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      daedalus_ref:
+        description: Daedalus branch, tag or commit to compare against (upstream job)
+        default: claude/streamlined-strength-pages-256158
+  schedule:
+    - cron: "23 6 * * 1"  # weekly: has the CAD moved on in Daedalus?
+
+env:
+  CAD_VERSION: "0.11.30"
+  DAEDALUS_REPO: rj2910/Daedalus
+  DAEDALUS_REF: ${{ inputs.daedalus_ref || 'claude/streamlined-strength-pages-256158' }}
+  CAD_TELEMETRY: "0"
+  DO_NOT_TRACK: "1"
+  CAD_UPDATE_CHECK: "0"
+
+permissions:
+  contents: read
+
+jobs:
+  cad:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+      - name: Install cad ${{ env.CAD_VERSION }} (build123d kernel, netgen, CalculiX)
+        run: |
+          uv tool install "cad==${CAD_VERSION}"
+          cad doctor
+      - name: Build, clashes, bolts, stress
+        run: uv run --python 3.12 --no-project tools/ci_check.py
+
+  upstream:
+    # Not a gate: shows what tools/sync_from_daedalus.py would bring in from Daedalus, and whether it still passes.
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ env.DAEDALUS_REPO }}
+          ref: ${{ env.DAEDALUS_REF }}
+          path: daedalus
+          fetch-depth: 1
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+      - name: Sync from Daedalus
+        run: |
+          uv run --python 3.12 --no-project tools/sync_from_daedalus.py daedalus HEAD
+          rm -rf daedalus
+          git status --short
+          git diff --stat
+      - run: uv tool install "cad==${CAD_VERSION}"
+      - name: Checks on the synced files
+        run: uv run --python 3.12 --no-project tools/ci_check.py
