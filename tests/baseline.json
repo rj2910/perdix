@@ -1,6 +1,6 @@
 {
-  "_about": "What tools/ci_check.py expects. Recorded on 22 Dec 2026 from Daedalus d4f0a6b (cad 0.11.30, macOS). Change a number only on purpose, in the same commit as the CAD change that moved it.",
-  "build": {"parts": 211, "joints": 73},
+  "_about": "What tools/ci_check.py expects. Recorded on 22 Dec 2026 from Daedalus d4f0a6b, updated for main 6bc34b4 (cad 0.11.30, macOS and GitHub Linux). Change a number only on purpose, in the same commit as the CAD change that moved it.",
+  "build": {"parts": 240, "joints": 73, "_parts_history": "211 at d4f0a6b; 240 at 6bc34b4: +24 finger drive (8 spools, 16 idler pins), +5 chest (converter bracket and rail, 12 V converter, relay mount, contactor)"},
   "clash_poses": ["squat", "stride", "splay", "legs_in", "knee_up", "ankle_corners", "ankle_corners_b", "t_pose", "arms_raised",
                   "carry", "elbows_full", "waist_turn", "home", "legs_wide", "knee_full", "lean_side", "waist_full", "lean_forward",
                   "lean_back", "lean_corner", "lean_corner_b", "wrists", "wrists_b", "wrists_c"],
@@ -9,14 +9,13 @@
     "floor": 2.0,
     "tolerance": 0.9,
     "floors": {
-      "_about": "Cases allowed below the 2.0 floor. hip_pitch_bracket_toe has been at 2.03x since Daedalus d2fe5a2 (19 Dec) opened the bracket behind the hip roll motor; 1.9 leaves room for the mesh differences between machines and still catches any further loss.",
-      "hip_pitch_bracket_toe 2g": 1.9
+      "_about": "Cases allowed below the 2.0 floor, as \"part case\": value. None now: hip_pitch_bracket_toe fell to 2.0x at Daedalus d2fe5a2 and had a 1.9 floor here until the gussets of 4ec40af (in main 6bc34b4) brought it to 3.3x."
     },
     "cases": {
       "waist_yaw_cup": {"lean_peak": 6.0, "side_peak": 5.3},
       "hip_yaw_cup_toe": {"2g": 4.2},
-      "hip_pitch_bracket_toe": {"2g": 2.0},
-      "hip_pitch_bracket_mid": {"2g": 3.4},
+      "hip_pitch_bracket_toe": {"2g": 3.3},
+      "hip_pitch_bracket_mid": {"2g": 4.7},
       "shoulder_bracket": {"reach_fwd": 15, "reach_side": 17, "peak_fwd": 5.3, "peak_side": 5.9, "peak_twist": 2.4}
     }
   }

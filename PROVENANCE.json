@@ -1,8 +1,8 @@
 {
   "source_repo": "https://github.com/rj2910/Daedalus",
-  "source_branch": "claude/streamlined-strength-pages-256158",
-  "source_commit": "d4f0a6b502287b4bc182e3d27fffa847a79862d9",
-  "source_commit_subject": "Merge pull request #21 from rj2910/wave6/assembly-guide",
+  "source_branch": "main",
+  "source_commit": "6bc34b415fffd4cdd7bf4e853caeb7926b4c09cf",
+  "source_commit_subject": "Pin minos v0.4.0: linkage motors (RSU cranks) in the gains rule (#35)",
   "imported_on": "2026-12-22",
   "method": "git filter-repo --path ... (paths unchanged, history kept)",
   "own_paths": [
@@ -11,6 +11,7 @@
     "cad/templates/streamlined_bolts.json",
     "cad/templates/streamlined_concept.py",
     "cad/modules/converter_bracket.py",
+    "cad/modules/relay_mount.py",
     "tools/streamlined_checks/",
     "tools/assembly/",
     "handoff/streamlined/"
@@ -22,6 +23,5 @@
     "engine/ankle/rsu.py": "Daedalus engine (biped.py imports it)",
     "actuators/catalog.json": "iapyx"
   },
-  "cad_kernel": "cad[build123d]==0.11.30 (PyPI)",
-  "pending_upstream": "PR #18 CAD edits to streamlined.py (covers above knee off, maker's horns, finger drive); re-import with tools/sync_from_daedalus.py"
+  "cad_kernel": "cad[build123d]==0.11.30 (PyPI)"
 }
