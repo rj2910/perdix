@@ -36,6 +36,7 @@ jobs:
       - name: Install cad ${{ env.CAD_VERSION }} (build123d kernel, netgen, CalculiX)
         run: |
           uv tool install "cad==${CAD_VERSION}"
+          cad server start
           cad doctor
       - name: Build, clashes, bolts, stress
         run: uv run --python 3.12 --no-project tools/ci_check.py
@@ -63,6 +64,8 @@ jobs:
           rm -rf daedalus
           git status --short
           git diff --stat
-      - run: uv tool install "cad==${CAD_VERSION}"
+      - run: |
+          uv tool install "cad==${CAD_VERSION}"
+          cad server start
       - name: Checks on the synced files
         run: uv run --python 3.12 --no-project tools/ci_check.py

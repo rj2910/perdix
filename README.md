@@ -42,7 +42,7 @@ The CAD kernel is the PyPI package [`cad`](https://pypi.org/project/cad/) 0.11.3
 CalculiX). `cad run` works like `uv run` with that pinned.
 
 ```bash
-uv tool install cad==0.11.30
+uv tool install cad==0.11.30 && cad server start   # the build and solve commands talk to the cad server
 cad run cad/templates/streamlined.py                 # the whole robot, about 30 s; prints a viewer link
 python3 tools/ci_check.py                            # everything CI checks, about 70 s
 python3 tools/ci_check.py build clash                # or a few steps: build, clash, bolts, fe
