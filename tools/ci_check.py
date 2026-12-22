@@ -102,9 +102,9 @@ def fe() -> None:
             if sf is None:
                 fail(f"fe: {part} {case} did not solve")
                 continue
-            low = max(spec["floor"], spec["tolerance"] * want)
+            low = max(spec.get("floors", {}).get(f"{part} {case}", spec["floor"]), spec["tolerance"] * want)
             flag = "ok" if sf >= low else "LOW"
-            print(f"  {part:18} {case:11} {sf:5.1f}x  (recorded {want}x, needs {low:.2f}x)  {flag}")
+            print(f"  {part:21} {case:11} {sf:5.1f}x  (recorded {want}x, needs {low:.2f}x)  {flag}")
             if sf < low:
                 fail(f"fe: {part} {case} at {sf}x, needs {low:.2f}x")
     extra = sorted(set(f"{p} {c}" for p, c in got) - set(f"{p} {c}" for p, cs in spec["cases"].items() for c in cs))

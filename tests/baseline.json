@@ -8,9 +8,15 @@
     "_about": "Safety factor at yield (7075-T6, 503 MPa) from tools/streamlined_checks/mountparts.py + fe.py. A case fails below the floor, or below tolerance x its recorded value (meshes differ a little between machines).",
     "floor": 2.0,
     "tolerance": 0.9,
+    "floors": {
+      "_about": "Cases allowed below the 2.0 floor. hip_pitch_bracket_toe has been at 2.03x since Daedalus d2fe5a2 (19 Dec) opened the bracket behind the hip roll motor; 1.9 leaves room for the mesh differences between machines and still catches any further loss.",
+      "hip_pitch_bracket_toe 2g": 1.9
+    },
     "cases": {
       "waist_yaw_cup": {"lean_peak": 6.0, "side_peak": 5.3},
       "hip_yaw_cup_toe": {"2g": 4.2},
+      "hip_pitch_bracket_toe": {"2g": 2.0},
+      "hip_pitch_bracket_mid": {"2g": 3.4},
       "shoulder_bracket": {"reach_fwd": 15, "reach_side": 17, "peak_fwd": 5.3, "peak_side": 5.9, "peak_twist": 2.4}
     }
   }

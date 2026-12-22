@@ -64,7 +64,7 @@ cd tools/streamlined_checks && cad run bearingparts.py && CASES=out_bearing pyth
 | build | The robot does not build (a screw misses metal, a part fails), or the part or joint count changes |
 | clash | Any two parts share volume as built or in any of 24 poses (squat, stride, lean, wrists, …) |
 | bolts | `bolts.py` (motor flange screws, housing pins, rings, bearings) gives other numbers than `tests/golden/bolts.txt` |
-| fe | 8 stress cases on the waist yaw cup, hip yaw cup and shoulder bracket fall below 2x at yield, or more than 10 % below the recorded value (`tests/baseline.json`) |
+| fe | 10 stress cases on the waist yaw cup, hip yaw cup, hip pitch bracket and shoulder bracket fall below 2x at yield, or more than 10 % below the recorded value (`tests/baseline.json`). The hip pitch bracket with twice body weight on the toe is at 2.0x since Daedalus d2fe5a2 opened it behind the hip roll motor; it fails below 1.9x |
 
 The full simulation-model rebuild (about 1 h) stays in Daedalus and icarus; perdix CI does not mesh the robot for
 MuJoCo. A weekly job (`upstream`) syncs from Daedalus's deploy branch and reruns the checks, to show when perdix has
