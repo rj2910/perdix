@@ -1,9 +1,9 @@
 {
   "source_repo": "https://github.com/rj2910/Daedalus",
   "source_branch": "main",
-  "source_commit": "79812a61448f6c98018461b430f72d5a45db082d",
-  "source_commit_subject": "CI: fail if a changed robot's sim/<id>/checks.json is stale against its model (#62)",
-  "imported_on": "2026-12-23",
+  "source_commit": "9506555f49a5b7463334a731323ac7cf8c7a96f6",
+  "source_commit_subject": "Build round 3: wiring chapter, torso option A (1.85x sideways), brake guard, torques, priced electronics (#64)",
+  "imported_on": "2026-12-24",
   "method": "git filter-repo --path ... (paths unchanged, history kept)",
   "own_paths": [
     "cad/templates/streamlined.py",
@@ -11,6 +11,7 @@
     "cad/templates/streamlined_bolts.json",
     "cad/templates/streamlined_concept.py",
     "cad/templates/streamlined_cables.py",
+    "cad/templates/streamlined_clips.json",
     "cad/modules/converter_bracket.py",
     "cad/modules/relay_mount.py",
     "tools/streamlined_checks/",

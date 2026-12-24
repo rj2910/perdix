@@ -11,7 +11,7 @@ tools.
 > [!NOTE]
 > **Iteration 1, and a snapshot.** `humanoid_streamlined` is designed and checked in simulation only; nothing has been
 > built. The CAD is still edited in [Daedalus](https://github.com/rj2910/Daedalus) for now. This repo is a copy of
-> Daedalus main at `79812a6` (see `PROVENANCE.json`), and `tools/sync_from_daedalus.py` brings it up to date. Don't use
+> Daedalus main at `9506555` (see `PROVENANCE.json`), and `tools/sync_from_daedalus.py` brings it up to date. Don't use
 > these numbers to make safety decisions about a real robot.
 
 ## What is in it
@@ -20,7 +20,7 @@ Paths are the same as in Daedalus, so the scripts work unchanged and a sync is a
 
 | Path | What it is |
 |---|---|
-| `cad/templates/streamlined.py` | The robot: 261 parts in the build (motors included), 73 joints. Every motor body is screwed to a ring; **the build stops if a screw misses metal** |
+| `cad/templates/streamlined.py` | The robot: 307 parts in the build (motors included), 73 joints. Every motor body is screwed to a ring; **the build stops if a screw misses metal** |
 | `cad/templates/streamlined_bolts.py`, `.json` | Motor screw patterns, read from the makers' 3D files (`handoff/streamlined/maker_holes/`) |
 | `cad/templates/streamlined_concept.py` | The finished look with covers (concept only) |
 | `cad/templates/streamlined_cables.py` | The cable routes, clips and ties (the Build page's wiring plan) |
