@@ -1,9 +1,9 @@
 {
-  "_about": "What tools/ci_check.py expects. Recorded on 22 Dec 2026 from Daedalus d4f0a6b, updated for main 6bc34b4 and 79812a6 (cad 0.11.30, macOS and GitHub Linux). Change a number only on purpose, in the same commit as the CAD change that moved it.",
+  "_about": "What tools/ci_check.py expects. Recorded on 22 Dec 2026 from Daedalus d4f0a6b, updated for main 6bc34b4, 79812a6 and 9506555 (cad 0.11.30, macOS and GitHub Linux). Change a number only on purpose, in the same commit as the CAD change that moved it.",
   "build": {
-    "parts": 261,
+    "parts": 307,
     "joints": 73,
-    "_parts_history": "211 at d4f0a6b; 240 at 6bc34b4: +24 finger drive (8 spools, 16 idler pins), +5 chest (converter bracket and rail, 12 V converter, relay mount, contactor); 261 at 79812a6 (build round 2, #51): +power board, board spacers, brake resistor and plate, leg board, cable drum and hub, 6 bus adapters, bus plate and rack, 2 USB hubs, IMU bracket, 2 battery straps, 2 shin covers; -driver_board"
+    "_parts_history": "211 at d4f0a6b; 240 at 6bc34b4: +24 finger drive (8 spools, 16 idler pins), +5 chest (converter bracket and rail, 12 V converter, relay mount, contactor); 261 at 79812a6 (build round 2, #51): +power board, board spacers, brake resistor and plate, leg board, cable drum and hub, 6 bus adapters, bus plate and rack, 2 USB hubs, IMU bracket, 2 battery straps, 2 shin covers; -driver_board; 307 at 9506555 (build round 3, #64): +45 P-clips along the cable routes, +brake_guard"
   },
   "clash_poses": [
     "squat",
