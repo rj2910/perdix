@@ -29,6 +29,7 @@ MOVES = [
     ("shin", L("bushing_ankle_a"), [m(Y, -13), m(Z, -80)]), ("shin", L("bushing_ankle_b"), [m(Y, 13), m(Z, -80)]),
     ("shin", L("actuator_ankle_a"), [m(Y, -LIFT)]), ("shin", L("actuator_ankle_b"), [m(Y, LIFT)]),
     ("shin", L("shank_plate"), [m(X, LIFT)]),
+    ("shin", L("cover_shank"), [m(X, LIFT)]),                                            # rivet nuts already set in the plate's flanges
     ("shin", L("ankle_crank_a"), [m(Y, LIFT)]), ("shin", L("ankle_crank_b"), [m(Y, -LIFT)]),
     ("foot", L("foot"), None),
     ("foot", L("bushing_ankle_front"), [m(X, -13), m(Z, 80)]), ("foot", L("bushing_ankle_rear"), [m(X, 13), m(Z, 80)]),
@@ -44,9 +45,9 @@ MOVES = [
     ("pelvis", ["pelvis"], None),
     ("ring", L("hip_pitch_ring"), None), ("ring", L("actuator_hip_pitch"), [m(Y, -LIFT)]), ("pelvis", "ring", [m(Y, LIFT)]),
     ("pelvis", L("hip_pitch_bracket"), [m(Y, LIFT)]), ("pelvis", L("actuator_hip_roll"), [m(X, -LIFT)]), ("pelvis", L("hip_strap"), [m(X, -100)]),
-    ("pelvis", "thigh", [m(Z, -300)]), ("pelvis", L("bearing_hip_roll"), [m(X, -100)]), ("pelvis", L("pin_hip_roll"), [m(X, -100)]),
+    ("pelvis", "thigh", [m(Z, -300)]), ("pelvis", L("bearing_hip_roll"), [m(X, -100)]), ("pelvis", L("pin_hip_roll"), [m(X, -100)]), ("pelvis", ["leg_board"], [m(X, -LIFT)]),
     # ---- waist
-    ("cup", ["waist_yaw_cup"], None), ("cup", ["actuator_waist_yaw"], [m(Z, -LIFT)]), ("pelvis", "cup", [m(Z, LIFT)]),
+    ("cup", ["waist_yaw_cup"], None), ("cup", ["actuator_waist_yaw"], [m(Z, -LIFT)]), ("pelvis", "cup", [m(Z, LIFT)]), ("pelvis", ["cable_drum"], [m(Z, LIFT)]), ("pelvis", ["drum_hub"], [m(Z, LIFT)]),
     ("pelvis", ["waist_bracket"], [m(Z, LIFT)]),                                         # bare: its screws lie under the cross
     ("pelvis", ["bushing_waist_front"], [m(X, -13), m(Z, 80)]), ("pelvis", ["bushing_waist_rear"], [m(X, 13), m(Z, 80)]),
     ("pelvis", ["waist_cross"], [m(Z, 100)]), ("pelvis", ["pin_waist_shaft"], [m(X, LIFT)]), ("pelvis", ["clip_waist"], [m(X, -80)]),
@@ -64,7 +65,11 @@ MOVES = [
     ("torso", ["actuator_neck_yaw"], [m(Z, -60), m(X, -260)]),
     ("sring", L("shoulder_ring"), None), ("sring", L("actuator_shoulder_pitch"), [m(Y, -LIFT)]), ("torso", "sring", [m(Y, LIFT)]),
     ("pelvis", "torso", [m(Z, 300)]),
-    ("tray", ["electronics_tray"], None), ("tray", ["battery"], [m(Z, -80)]), ("tray", ["driver_board"], [m(Z, 80)]), ("tray", ["compute"], [m(Z, 80)]), ("tray", ["imu"], [m(Z, 80)]),
+    ("tray", ["electronics_tray"], None), ("tray", ["board_spacers"], [m(Z, 80)]),         # board screws go in from under the tray, before the battery
+    ("tray", ["bus_rack"], [m(Z, 80)]), ("tray", ["bus_adapter_4", "bus_adapter_5", "bus_adapter_6"], [m(Z, 80)]),   # stood in the rack's grooves
+    ("tray", ["usb_hub_1", "usb_hub_2"], [m(Z, 80)]), ("tray", ["compute"], [m(Z, 80)]),
+    ("tray", ["imu_bracket"], [m(Z, 80)]), ("tray", ["imu"], [m(X, 80)]),
+    ("tray", ["battery"], [m(Z, -80)]), ("tray", ["battery_strap_rear", "battery_strap_front"], FLEX),   # webbing: threaded through the slots, no path
     ("pelvis", "tray", [m(X, -300)]),
     # ---- arm
     ("pelvis", L("shoulder_bracket"), [m(Y, LIFT)]), ("pelvis", L("actuator_shoulder_roll"), [m(X, -LIFT)]), ("pelvis", L("shoulder_strap"), [m(X, -100)]),
@@ -89,5 +94,8 @@ MOVES = [
     ("pelvis", "fore", [m(DOWN, 220)]), ("pelvis", L("bearing_elbow"), [m(OUT, -60)]), ("pelvis", L("pin_elbow"), [m(OUT, -60)]),
     # ---- neck and head
     ("pelvis", ["neck_bracket"], [m(Z, 100)]), ("pelvis", ["actuator_neck_pitch"], [m(Y, -80)]), ("pelvis", ["horn_neck_pitch"], [m(Y, 60)]), ("headu", ["head"], None), ("pelvis", "headu", [m(Z, 120)]),
-    ("pelvis", ["torso_back"], [m(X, -LIFT)]),
+    ("back", ["torso_back"], None), ("back", ["power_board"], [m(X, 60)]), ("back", ["bus_plate"], [m(X, 60)]),            # on the bench: the boards forward,
+    ("back", ["bus_adapter_1", "bus_adapter_2", "bus_adapter_3"], [m(X, 60)]),
+    ("back", ["brake_plate"], [m(X, -60)]), ("back", ["brake_resistor"], [m(X, -60)]),                                   # the resistor's plate behind
+    ("pelvis", "back", [m(X, -LIFT)]),
 ]
