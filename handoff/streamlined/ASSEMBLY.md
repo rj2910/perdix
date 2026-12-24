@@ -5,7 +5,7 @@ each, one six-minute captioned video, and all 637 screws. It is on the website's
 
 **After that, not yet on the site:** two 5 x 16 mm locating pins in the second waist motor's ring (`WAIST_PIN_AT`). Its three screws alone would slip
 at the waist motor's peak (grip 0.3); the pins carry it with 2.5 to spare (`bolts.py`). To publish: merge this branch into
-`claude/streamlined-strength-pages-256158` and push that to `fork`.
+`main` and push that to `fork`.
 
 ## What changed in the design so that it can be assembled
 Screwed straps and loose steel pins at hip roll, knee, shoulder roll and elbow; cross joints with bushings and pins at ankles and waist; second
@@ -38,11 +38,38 @@ After a design change: dump, the three checks, 25 poses (`cad model interference
 - Some brackets were tested without their screw holes (`PLAIN=1`) because the mesher could not handle them.
 
 ## Still open (the page says so too)
-No robot has been built from this. Finger drive, cables and plugs, cover fixings, servo splines, belt tensioners, battery straps and board
-screws are not designed. Tightening values are calculated for 12.9 screws: confirm against the motor makers' sheets.
+Updated 22 Dec 2026 (branch `claude/build-open-items`). No robot has been built from this.
+
+Closed:
+- **Covers:** the shin covers are drawn (`cover_shank_*`, PA12 printed solid, 2 mm, about 40 g each), held by four M3 x 8 into rivet nuts
+  in the carbon shin channel's flanges. They replace the 0.25 kg-per-shin allowance. There are no covers above the knee (owner, 22 Dec).
+- **Battery straps:** two 20 mm hook-and-loop straps (`battery_strap_*`) round battery and tray, through slots beside the battery and
+  inside the torso's rails. For room, the tray is 3 mm lower (`TRAY_Z` 1001.9) and the battery's space is 33 mm high (the 12S1P pack is 22 mm of cells).
+- **Board screws:** 8 countersunk M3 x 10 up through the tray, 8 nylon spacers 6 x 3 mm (`board_spacers`), 8 nylon-insert nuts. The
+  straps pass under the boards on the spacers.
+- **Power board** (23 Dec, branch `claude/build-round-2`): a custom board, defined in `POWER_BOARD.md` and drawn upright inside the
+  back panel on five M3 screws into heat-set inserts. It carries the main fuse, pre-charge, 7 fused feeds (two of them to the leg power board in the pelvis), and the 12 V and 6 V
+  converters. 0.25 kg allowed. It has a new bench step before "Close the back".
+- **Cables:** a checked wiring plan on the Build page, and the routes drawn in the CAD (`cad/templates/streamlined_cables.py`): 47 cables,
+  about 34 m, 1.6 kg of wire, slack and bend radius at every joint.
+
+Still open:
+- Finger drive (a separate session).
+- The cable itself: not chosen. Its lengths, clips and ties are counted (`streamlined_cables.py` `bill()`).
+- Waist crossing: the central board's 14 cables did not fit a coil (checked 23 Dec). **Revised 23 Dec (owner):** a leg power board in
+  the pelvis and a printed cable drum round the waist motor; 5 cables cross. Drawn, with assembly steps "Fit the leg power board" and
+  "Fit the cable drum". The torso's lower corners and the waist frame are trimmed where they would come down onto the drum in a combined
+  lean (owner, 23 Dec), so every pose keeps at least 2 mm.
+- Bench, with the makers' figures: belt tension (the belt maker's sheet), the tightening values (calculated for 12.9 screws; MyActuator's
+  figures for screws into the motors), one spline hub tried on a real STS3250 before cutting all of them, and the current a motor's OUT plug may carry.
+- Board holes: the bus adapters' plate is held through the corner adapters' own holes (ODrive, 25 × 32 mm, M2.5), and the USB hubs'
+  pattern is from Adafruit's 3D model (15.24 × 25.4 mm); the hubs' deck is not drawn (`CAD_OPEN_ITEMS.md` §5). The computer's holes are
+  NVIDIA's: four M2.5 corner holes on 92 × 58 mm, on 8 mm spacers. Where its plugs go is open (`CAD_OPEN_ITEMS.md` §5).
+- The brake resistor's vented guard is not drawn.
+- The computer converter: a space on the power board until NVIDIA's carrier spec gives the kit's input range. The brake resistor's size.
 
 ## Who does what
 - This branch: CAD, spec, guide. Session `build-page-parts` (branch `claude/build-page-parts-e0780b`): realistic screw pictures, parts to buy
   with links and prices, connection plan.
-- `claude/streamlined-strength-pages-256158`: simulation and the published site. It rebuilds the simulation and re-records its videos from the
+- `main`: simulation and the published site. It rebuilds the simulation and re-records its videos from the
   final commit of this branch. Pushing it publishes the site.

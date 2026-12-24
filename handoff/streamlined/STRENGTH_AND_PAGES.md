@@ -1,6 +1,6 @@
 # Handoff: strength tests and website for `humanoid_streamlined`
 
-Branch `claude/streamlined-strength-pages-256158` on the fork `rj2910/Daedalus`. Updated after every finished piece.
+Branch `main` on the fork `rj2910/Daedalus`. Updated after every finished piece.
 To continue from another account: check out this branch, read this file, then `docs/plans/STREAMLINED_HUMANOID_PLAN.md`.
 
 **Rules:** push to `fork` only, never `origin`. No purchases, no paid GPU. Do not change other robots. The CAD files and the
@@ -35,7 +35,7 @@ spec are being changed on `wave6/assembly-guide`: leave them alone here until th
 1. Walking gains tuned again on 19 Dec (results in `HANDOFF.md`); 18 clips on the website, the new one is a walk with a sideways push.
 2. Cap ankle push-off torque at 52.5 N·m per crank motor in the controller (an absolute figure, kept from half of the old 105 N·m peak; about 44 % of the X8-120's 120 N·m): both ankle motors stalled together would overload the shin.
 3. Check the carbon shin channel's screwed joint. Wrist bracket is at 1.6x at servo stall.
-4. The knee is at 1.503x of a 1.5x target: take mass out before adding any.
+4. The knee is at 1.562x of a 1.5x target (Daedalus main 6bc34b4, 22 Dec; it was 1.503x before the covers above the knee came off): take mass out before adding any.
 
 Done in the other session and merged: wrist, hand mount and neck redrawn round the real STS3250 and stress-tested. The full list of open work is in
 `HANDOFF.md`; this file is newer on the motor rings.
